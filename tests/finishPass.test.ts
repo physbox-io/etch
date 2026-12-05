@@ -47,7 +47,7 @@ describe('finish allowance', () => {
     const { segments, notes } = plan(doc(18));
     const finish = segments.filter((s) => s.finishPass);
     expect(finish).toHaveLength(1);
-    expect(notes.some((n) => n.includes('finished with one light lap'))).toBe(true);
+    expect(notes.some((n) => /finished with (one light lap|up to \d+ light axial laps)/.test(n))).toBe(true);
   });
 
   it('is skipped where it would buy nothing', () => {

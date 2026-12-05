@@ -725,9 +725,10 @@ export function planToolpath(
   const drilled: Array<{ drawn: number; made: number }> = [];
   /** Holes just bigger than the cutter, milled in one lap with no finish. */
   let tightHoles = 0;
-  /** Contours getting a finishing pass, and how much wall it takes off. */
+  /** Contours getting a finishing pass, how much wall it takes off, and max axial laps. */
   let finished = 0;
   let finishedAllowance = 0;
+  let finishedMaxPasses = 1;
   /** Contours the finishing lap curves onto rather than driving straight at. */
   let led = 0;
   /**
@@ -1575,7 +1576,10 @@ export function planToolpath(
             })
           );
         }
-        for (const seg of finishSegments) finishTabCentres.push(...tabCentres(seg.points, seg.tabs));
+        for (const seg of finishSegments) {
+          finishTabCentres.push(...tabCentres(seg.points, seg.tabs));
+          if (seg.depths.length > finishedMaxPasses) finishedMaxPasses = seg.depths.length;
+        }
         finished += finishOffset.contours.length;
         finishedAllowance = allowance;
       }
@@ -1712,10 +1716,14 @@ export function planToolpath(
   if (sheet) notes.push(sheet);
 
   if (finished > 0) {
+    const lapPhrase =
+      finishedMaxPasses > 1
+        ? `up to ${finishedMaxPasses} light axial laps`
+        : 'one light lap';
     notes.push(routine(
       `${finished} through-cut${finished === 1 ? '' : 's'} ` +
         `${finished === 1 ? 'is' : 'are'} roughed ${finishedAllowance.toFixed(2)} mm wide of the ` +
-        `line and then finished with one light lap at the line. A cutter deflects under load in a ` +
+        `line and then finished with ${lapPhrase} at the line. A cutter deflects under load in a ` +
         `deep cut, so a single pass leaves a wall that is neither straight nor square; the ` +
         `finishing lap is barely loaded and takes the wall true.`
     ));
@@ -2535,7 +2543,7 @@ function planShadeSegments(
   // does for a hatch fill, so the recipe is re-derived at this pitch.
   const shaded = laserFillCutting(cut, layer, material, options, pitch);
 
-  const runs = planShadeRuns(el, { pitch, angle });
+  const runs = planShadeRuns(el, { pitch, angle, bridgeWhiteMm: options.laserMode ? 5 : 0 });
   if (runs.length === 0) {
     notes.push(
       `"${el.name}" has nothing dark enough to machine at its current settings — every sample ` +
@@ -4156,7 +4164,7 @@ export function generateGCode(
       lastFeed = null;
     }
 
-    if (m.segIndex !== lastSegIndex) {
+    if (m.segIndex !== lastSegIndex && !awaitingTool.has(m.segIndex)) {
       const seg = segments[m.segIndex];
       gcode += `\n; --- Segment ${m.segIndex + 1} (${m.type.toUpperCase()}) --- Layer: ${m.layerId} ---\n`;
       if (!options.laserMode && seg) {

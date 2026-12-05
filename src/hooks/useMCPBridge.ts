@@ -349,6 +349,50 @@ export async function handleMCPCommand(cmd: string, msg: MCPMessage): Promise<MC
             message: `'${el.name || el.id}' is smaller than 0.01mm in both directions — most likely a stray click rather than geometry.`,
           });
         }
+        if (el.type === 'text' && layer.operation !== 'ghost' && !hasFreshOutline(el)) {
+          problems.push({
+            severity: 'warning',
+            elementId: el.id,
+            message: `'${el.name || el.id}' has no vector outline yet and will be skipped by G-code generation — convert it to outlines before exporting.`,
+          });
+        }
+      }
+
+      if (doc.machine === 'cnc') {
+        const layerMap = new Map(doc.layers.map((l) => [l.id, l]));
+        const pockets = doc.elements
+          .filter((el) => {
+            const l = layerMap.get(el.layerId);
+            return l && l.operation === 'fill' && l.zDepth > 0;
+          })
+          .map((el) => ({
+            el,
+            zDepth: layerMap.get(el.layerId)!.zDepth,
+            box: getBedBBox(el),
+          }));
+        if (pockets.length > 0) {
+          for (const el of doc.elements) {
+            const l = layerMap.get(el.layerId);
+            if (!l || l.operation !== 'etch' || !(l.zDepth > 0)) continue;
+            const eb = getBedBBox(el);
+            if (eb.width <= 0 && eb.height <= 0) continue;
+            const covering = pockets.find(
+              (p) =>
+                p.zDepth > l.zDepth &&
+                eb.minX >= p.box.minX - 0.01 &&
+                eb.minY >= p.box.minY - 0.01 &&
+                eb.minX + eb.width <= p.box.minX + p.box.width + 0.01 &&
+                eb.minY + eb.height <= p.box.minY + p.box.height + 0.01
+            );
+            if (covering) {
+              problems.push({
+                severity: 'warning',
+                elementId: el.id,
+                message: `'${el.name || el.id}' (${l.zDepth}mm etch) lies inside deeper pocket '${covering.el.name || covering.el.id}' (${covering.zDepth}mm fill) — the pocket pass will mill away the engraving.`,
+              });
+            }
+          }
+        }
       }
 
       for (const layer of doc.layers) {
@@ -467,6 +511,9 @@ export async function handleMCPCommand(cmd: string, msg: MCPMessage): Promise<MC
             },
           );
           store.openJob(split.document);
+          if (imported.elements.some((el) => el.type === 'text')) {
+            await useStore.getState().vectorizeText();
+          }
           const resolvedThickness = thickness ?? stacked.bands.thicknessMm;
           return {
             ok: true,
@@ -528,6 +575,9 @@ export async function handleMCPCommand(cmd: string, msg: MCPMessage): Promise<MC
         layers: [...doc.layers, ...newLayers],
         elements: append ? [...doc.elements, ...rawElements] : rawElements,
       });
+      if (rawElements.some((el) => el.type === 'text')) {
+        await useStore.getState().vectorizeText();
+      }
       return {
         ok: true,
         importedCount: result.elements.length,

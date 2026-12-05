@@ -335,10 +335,12 @@ function fitRun(
   }
 
   if (depth >= MAX_SPLIT_DEPTH) {
-    // Out of budget. A chord is wrong by more than the tolerance, but it is
-    // wrong by a bounded amount and it terminates — which recursing further on
-    // a hundred thousand points of noise does not.
-    out.push({ kind: 'line', end: pts[last] });
+    // Out of budget. Emit the remaining polyline edges verbatim rather than a
+    // single straight chord from `first` to `last`, which on an unbalanced split
+    // (e.g. a circular cutout) would slice across dozens of un-fitted points.
+    for (let i = first + 1; i <= last; i++) {
+      out.push({ kind: 'line', end: pts[i] });
+    }
     return;
   }
 

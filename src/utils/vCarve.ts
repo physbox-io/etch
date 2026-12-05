@@ -99,7 +99,12 @@ interface Triangle {
 }
 
 /**
- * Bowyer-Watson 2D Delaunay Triangulation algorithm.
+ * Sweep-line Bowyer-Watson 2D Delaunay Triangulation.
+ *
+ * Sorting input points by X lets any triangle whose circumcircle lies strictly
+ * to the left of the sweep line (`cx + r < pt.x`) be retired immediately into
+ * `finished`, keeping the active frontier small (O(√N) typical) instead of
+ * scanning all O(N) triangles and O(N²) bad-triangle filters on every point.
  */
 export function triangulatePoints(pts: Pt[]): Triangle[] {
   if (pts.length < 3) return [];
@@ -128,17 +133,24 @@ export function triangulatePoints(pts: Pt[]): Triangle[] {
     { x: midX + delta, y: midY - delta },
   ];
 
-  const allPoints: Pt[] = [...pts, ...superPoints];
   const numPts = pts.length;
+  const allPoints: Pt[] = [...pts, ...superPoints];
+  const stride = numPts + 3;
 
-  let triangles: Triangle[] = [];
+  // Sort original point indices by X (then Y) for the sweep.
+  const order = new Int32Array(numPts);
+  for (let i = 0; i < numPts; i++) order[i] = i;
+  order.sort((a, b) => pts[a].x - pts[b].x || pts[a].y - pts[b].y);
+
+  let active: Triangle[] = [];
+  const finished: Triangle[] = [];
   const superCircle = getCircumcircle(
     superPoints[0],
     superPoints[1],
     superPoints[2]
   );
   if (superCircle) {
-    triangles.push({
+    active.push({
       i1: numPts,
       i2: numPts + 1,
       i3: numPts + 2,
@@ -146,73 +158,67 @@ export function triangulatePoints(pts: Pt[]): Triangle[] {
     });
   }
 
-  for (let i = 0; i < numPts; i++) {
-    const pt = allPoints[i];
-    const badTriangles: Triangle[] = [];
-    const polygonEdges: Array<{ p1: number; p2: number }> = [];
+  // Reusable edge map for cavity boundary extraction (undirected edge -> directed edge or null if shared).
+  const edgeMap = new Map<number, { p1: number; p2: number } | null>();
+  const addEdge = (a: number, b: number) => {
+    const key = a < b ? a * stride + b : b * stride + a;
+    if (edgeMap.has(key)) {
+      edgeMap.set(key, null); // shared by two bad triangles -> interior edge
+    } else {
+      edgeMap.set(key, { p1: a, p2: b });
+    }
+  };
 
-    for (const t of triangles) {
-      const distSq = (pt.x - t.cx) * (pt.x - t.cx) + (pt.y - t.cy) * (pt.y - t.cy);
-      if (distSq <= t.rSq) {
-        badTriangles.push(t);
+  for (let oi = 0; oi < numPts; oi++) {
+    const idx = order[oi];
+    const pt = allPoints[idx];
+    edgeMap.clear();
+    const nextActive: Triangle[] = [];
+
+    for (let j = 0; j < active.length; j++) {
+      const t = active[j];
+      const dxC = pt.x - t.cx;
+      // Since points are sorted by X, once a triangle's circumcircle lies
+      // strictly left of pt.x no later point can ever enter it.
+      if (dxC > 0 && dxC * dxC > t.rSq + 1e-9) {
+        finished.push(t);
+        continue;
+      }
+      const dyC = pt.y - t.cy;
+      if (dxC * dxC + dyC * dyC <= t.rSq) {
+        addEdge(t.i1, t.i2);
+        addEdge(t.i2, t.i3);
+        addEdge(t.i3, t.i1);
+      } else {
+        nextActive.push(t);
       }
     }
 
-    // Find the boundary of the cavity
-    for (let j = 0; j < badTriangles.length; j++) {
-      const t = badTriangles[j];
-      const edges = [
-        { p1: t.i1, p2: t.i2 },
-        { p1: t.i2, p2: t.i3 },
-        { p1: t.i3, p2: t.i1 },
-      ];
-
-      for (const e of edges) {
-        let shared = false;
-        for (let k = 0; k < badTriangles.length; k++) {
-          if (j === k) continue;
-          const other = badTriangles[k];
-          const otherEdges = [
-            { p1: other.i1, p2: other.i2 },
-            { p1: other.i2, p2: other.i3 },
-            { p1: other.i3, p2: other.i1 },
-          ];
-          if (
-            otherEdges.some(
-              (oe) =>
-                (oe.p1 === e.p1 && oe.p2 === e.p2) ||
-                (oe.p1 === e.p2 && oe.p2 === e.p1)
-            )
-          ) {
-            shared = true;
-            break;
-          }
-        }
-        if (!shared) {
-          polygonEdges.push(e);
-        }
-      }
-    }
-
-    triangles = triangles.filter((t) => !badTriangles.includes(t));
-
-    for (const edge of polygonEdges) {
+    for (const edge of edgeMap.values()) {
+      if (!edge) continue;
       const circle = getCircumcircle(allPoints[edge.p1], allPoints[edge.p2], pt);
       if (circle) {
-        triangles.push({
+        nextActive.push({
           i1: edge.p1,
           i2: edge.p2,
-          i3: i,
+          i3: idx,
           ...circle,
         });
       }
     }
+    active = nextActive;
   }
 
-  // Remove triangles that share vertices with the super-triangle
-  return triangles.filter(
-    (t) => t.i1 < numPts && t.i2 < numPts && t.i3 < numPts
-  );
+  const out: Triangle[] = [];
+  for (let i = 0; i < finished.length; i++) {
+    const t = finished[i];
+    if (t.i1 < numPts && t.i2 < numPts && t.i3 < numPts) out.push(t);
+  }
+  for (let i = 0; i < active.length; i++) {
+    const t = active[i];
+    if (t.i1 < numPts && t.i2 < numPts && t.i3 < numPts) out.push(t);
+  }
+  return out;
 }
 
 /**
@@ -411,10 +417,27 @@ export function generateVCarveToolpaths(
   // 2. Delaunay Triangulation
   const triangles = triangulatePoints(allPts);
 
-  // 3. Filter interior triangles (medial axis nodes)
-  const interiorTriangles = triangles.filter((t) =>
-    pointInRegion({ x: t.cx, y: t.cy }, contours)
-  );
+  // 3. Filter interior triangles (medial axis nodes) with per-contour AABB pre-filter
+  const contourBoxes = contours.map((c) => {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const p of c) {
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+    return { c, minX, minY, maxX, maxY };
+  });
+  const interiorTriangles = triangles.filter((t) => {
+    let winding = 0;
+    const pt = { x: t.cx, y: t.cy };
+    for (let i = 0; i < contourBoxes.length; i++) {
+      const b = contourBoxes[i];
+      if (pt.x < b.minX || pt.x > b.maxX || pt.y < b.minY || pt.y > b.maxY) continue;
+      if (pointInPolygon(pt, b.c)) winding++;
+    }
+    return winding % 2 === 1;
+  });
 
   if (interiorTriangles.length === 0) return [];
 

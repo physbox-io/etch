@@ -134,6 +134,14 @@ export interface ShadeOptions {
   pitch: number;
   /** Scan direction in degrees; 0 sweeps along X. */
   angle: number;
+  /**
+   * Maximum white-gap length (mm) to glide across with S0 inside the same
+   * scanline run instead of splitting into a new segment (M5/G0/M4). On a
+   * laser, bridging short white gaps keeps dithered images streaming smoothly
+   * under M4 without flushing GRBL's motion planner on every dot. Default 0
+   * (always split on white, required for CNC relief so the bit retracts).
+   */
+  bridgeWhiteMm?: number;
 }
 
 /**
@@ -187,6 +195,7 @@ export function planShadeRuns(el: EtchElement, opts: ShadeOptions): ShadeRun[] {
     if (v > vMax) vMax = v;
   }
 
+  const bridgeWhiteMm = Math.max(0, opts.bridgeWhiteMm ?? 0);
   const runs: ShadeRun[] = [];
   const rows = Math.max(1, Math.floor((vMax - vMin) / pitch) + 1);
   const cols = Math.max(2, Math.floor((uMax - uMin) / step) + 1);
@@ -200,6 +209,8 @@ export function planShadeRuns(el: EtchElement, opts: ShadeOptions): ShadeRun[] {
     /** The last shade actually emitted, so a flat area is one long move. */
     let held = -1;
     let pending: { p: Pt; i: number } | null = null;
+    /** Scan coordinate `u` where the current bridged white gap started, or null. */
+    let whiteStartU: number | null = null;
 
     const flush = () => {
       // A run of one point is a dot the machine cannot cut: it has no length,
@@ -209,6 +220,7 @@ export function planShadeRuns(el: EtchElement, opts: ShadeOptions): ShadeRun[] {
       intensities = [];
       held = -1;
       pending = null;
+      whiteStartU = null;
     };
 
     for (let c = 0; c < cols; c++) {
@@ -218,22 +230,31 @@ export function planShadeRuns(el: EtchElement, opts: ShadeOptions): ShadeRun[] {
       const value = sample(x, y);
 
       if (value < SHADE_WHITE) {
-        // Close the run *at* the white sample rather than at the last dark one,
-        // so the edge of a shape lands where the picture says it does instead
-        // of a sample short of it.
         if (points.length) {
-          if (pending) {
-            points.push(pending.p);
-            intensities.push(pending.i);
-            pending = null;
+          if (whiteStartU === null) {
+            // Close the dark stretch at the white sample so the edge lands where
+            // the picture says it does.
+            if (pending) {
+              points.push(pending.p);
+              intensities.push(pending.i);
+              pending = null;
+            }
+            points.push({ x, y });
+            intensities.push(0);
+            if (bridgeWhiteMm <= 0) {
+              flush();
+            } else {
+              whiteStartU = u;
+              held = 0;
+            }
+          } else if (Math.abs(u - whiteStartU) > bridgeWhiteMm) {
+            flush();
           }
-          points.push({ x, y });
-          intensities.push(0);
         }
-        flush();
         continue;
       }
 
+      whiteStartU = null;
       const p = { x, y };
       if (points.length === 0) {
         points.push(p);

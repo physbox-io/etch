@@ -38,8 +38,8 @@ describe('which notes need the operator', () => {
   it('folds away the planner explaining its own pass counts and finishing lap', () => {
     const p = plan(doc([el({})]));
     expect(p.routine.some((n) => /being cut in \d/.test(n))).toBe(true);
-    expect(p.routine.some((n) => /finished with one light lap/.test(n))).toBe(true);
-    expect(p.attention.some((n) => /being cut in \d|light lap/.test(n))).toBe(false);
+    expect(p.routine.some((n) => /finished with (one light lap|up to \d+ light axial laps)/.test(n))).toBe(true);
+    expect(p.attention.some((n) => /being cut in \d|light (?:axial )?laps?/.test(n))).toBe(false);
   });
 
   it('keeps geometry that will not be machined in front of the operator', () => {

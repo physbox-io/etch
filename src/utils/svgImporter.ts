@@ -409,6 +409,8 @@ export function importSVG(svgContent: string, opts: { layerIdPrefix?: string } =
         const stroke = normaliseColour(style.stroke) || normaliseColour(style.fill) || '#ef4444';
         const tx = matrix[0] * origin.x + matrix[2] * origin.y + matrix[4];
         const ty = matrix[1] * origin.x + matrix[3] * origin.y + matrix[5];
+        const rawRot = (Math.atan2(matrix[1], matrix[0]) * 180) / Math.PI;
+        const rotation = Math.abs(rawRot) < 1e-6 ? 0 : Math.round(rawRot * 1000) / 1000;
         if (Number.isFinite(tx) && Number.isFinite(ty)) {
           elements.push({
             id: `imported_text_${++count}_${Date.now()}`,
@@ -421,7 +423,7 @@ export function importSVG(svgContent: string, opts: { layerIdPrefix?: string } =
             fontFamily: (style.fontFamily || node.getAttribute('font-family') || 'Outfit').split(',')[0].replace(/['"]/g, '').trim(),
             fontSize: fontSizeUser * scale,
             fontWeight: node.getAttribute('font-weight') || '600',
-            rotation: 0,
+            rotation,
             scaleX: 1,
             scaleY: 1,
             opacity: style.opacity ?? 1,

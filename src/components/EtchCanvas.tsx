@@ -1965,18 +1965,25 @@ export const EtchCanvas: React.FC = () => {
           // explicit `fillColor`, which is why switching a rectangle to
           // "filled" in the sidebar looked like it did nothing while the
           // G-code came back full of scanlines.
+          const isMachinedFill =
+            !isGhost &&
+            !(el.fillColor && el.fillColor !== 'none') &&
+            (el.machining === 'filled' || layer?.operation === 'fill');
           const fillColor =
             isGhost
               ? 'none'
               : el.fillColor && el.fillColor !== 'none'
                 ? el.fillColor
-                : el.machining === 'filled' || layer?.operation === 'fill'
+                : isMachinedFill
                   ? strokeColor
                   : 'none';
           const common = {
             stroke: strokeColor,
             strokeWidth: strokeW,
             fill: fillColor,
+            // Translucent fill for machined pockets/hatches so cut holes and
+            // engravings inside the region stay visible on the canvas and in screenshots.
+            ...(isMachinedFill ? { fillOpacity: 0.35 } : {}),
             // Even-odd within an element, matching booleanOps and the hatcher,
             // so a traced glyph's counter reads as a hole on screen as well as
             // on the material. SVG's default is non-zero, which would paint it
