@@ -229,10 +229,19 @@ export function planLivingHinge(
   };
 
   // Cutting a hinge through the artwork is not recoverable once it is cut.
+  // Skip an enclosing outer part outline (whose bbox contains the hinge on all
+  // four sides and isn't a filled shape): that is the panel being hinged, not
+  // artwork inside it.
   const clashes = new Set<string>();
   for (const el of doc.elements) {
     if (el.visible === false || el.type === 'erase') continue;
     const b = getBedBBox(el);
+    const enclosesHinge =
+      b.minX <= x + 1e-3 &&
+      b.minX + b.width >= x + width - 1e-3 &&
+      b.minY <= y + 1e-3 &&
+      b.minY + b.height >= y + height - 1e-3;
+    if (enclosesHinge && el.machining !== 'filled') continue;
     if (
       x + width > b.minX &&
       x < b.minX + b.width &&

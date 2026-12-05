@@ -234,18 +234,21 @@ export function buildTestGrid(
       label(
         `tg_title_${timestamp}`,
         isLaser ? 'power % (down) / mm-min (across)' : 'rpm (down) / feed mm-min (across)',
-        0,
-        LABEL_SIZE_MM
+        2,
+        1.5
       )
     );
 
+    // Text hangs down from `y`, so offset upward by `LABEL_SIZE_MM` plus a
+    // gap above `originY` so column headers never collide with Row 0 cells.
+    const colLabelY = Math.max(LABEL_SIZE_MM + 2, originY - LABEL_SIZE_MM - 1.5);
     for (let c = 0; c < cols; c++) {
       elements.push(
         label(
           `tg_lx_${c}_${timestamp}`,
           `${speeds[c]}`,
           originX + c * pitch,
-          LABEL_HEADER_MM - 1.5
+          colLabelY
         )
       );
     }
@@ -254,7 +257,7 @@ export function buildTestGrid(
         label(
           `tg_ly_${r}_${timestamp}`,
           isLaser ? `${powers[r]}%` : `${powers[r]}`,
-          0,
+          2,
           originY + r * pitch + opts.cellSize / 2
         )
       );

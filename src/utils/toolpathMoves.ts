@@ -174,18 +174,28 @@ function planPassVisits(segments: GCodeSegment[], opts: PlanMoveOptions): PassVi
   let group: number[] = [];
   const flush = () => {
     if (group.length === 0) return;
-    // The deepest path in the group decides how many levels there are; a
-    // shallower one simply runs out and stops being visited.
-    //
-    // Counted with a loop rather than a spread into Math.max: a dense hatch
-    // fill is tens of thousands of segments in one group, and that many
-    // arguments overflows the call stack.
-    let levels = 0;
-    for (const i of group) levels = Math.max(levels, segments[i].depths.length);
-    for (let p = 0; p < levels; p++) {
-      for (const sIdx of group) {
-        if (p < segments[sIdx].depths.length) visits.push({ sIdx, passes: [p] });
+    // Order passes by Z-depth horizon (shallowest first, i.e. descending Z)
+    // rather than raw pass index. Pocket clearing gives the opening slot ring
+    // shallower stepdowns than the subsequent radial-stepover rings; walking by
+    // pass index sent outer rings to -5 mm while the opening slot was still at
+    // -2.5 mm, forcing full-width slotting at stepover feedrate. Sorting by
+    // depth preserves segment order at every shared horizon (including laser
+    // jobs where every depth is 0) while guaranteeing inner rings clear down to
+    // each level before outer rings descend into it.
+    const entries: { sIdx: number; passIdx: number; depth: number; order: number }[] = [];
+    for (let order = 0; order < group.length; order++) {
+      const sIdx = group[order];
+      const depths = segments[sIdx].depths;
+      for (let p = 0; p < depths.length; p++) {
+        entries.push({ sIdx, passIdx: p, depth: depths[p], order });
       }
+    }
+    entries.sort((a, b) => {
+      if (Math.abs(a.depth - b.depth) > 1e-5) return b.depth - a.depth;
+      return a.order - b.order;
+    });
+    for (const e of entries) {
+      visits.push({ sIdx: e.sIdx, passes: [e.passIdx] });
     }
     group = [];
   };
@@ -976,49 +986,55 @@ export function planMoves(segments: GCodeSegment[], opts: PlanMoveOptions): Plan
 
       if (lead && !opts.laserMode) {
         /*
-         * Down through air, then round onto the wall.
-         *
-         * This descent is a rapid, and it does not break the rule that a cutter
-         * is never driven straight down into material — because there is no
-         * material here. A lead is only ever planned on a finishing lap, which
-         * by definition follows a roughing pass that ran a whole tool-width
-         * wide of this line: the arc sits inside the slot roughing already cut,
-         * to full depth, and the tool is descending into an existing pocket.
-         *
-         * The ordinary entry ramps along the contour instead, which is safe but
-         * does it *on the part* — the first stretch of wall ends up cut at a
-         * rising depth. Coming down out here means arriving at the wall already
-         * at full depth and full feed.
+         * Rapid to approach clearance above the stock, then ramp smoothly down
+         * along the tangent lead-in arc so the cutter arrives at the wall at
+         * full depth without ever rapid-plunging (`G0 Z-`) or straight-plunging
+         * vertically into uncut waste outside the roughing kerf.
          */
         const fromZ = engaged ?? parkedZ;
-        if (Math.abs(fromZ - z) > 1e-6) {
+        const approachZ = Math.min(fromZ, APPROACH_CLEARANCE_MM);
+        if (fromZ > approachZ + 1e-6) {
           moves.push({
             ...common,
             kind: 'travel',
             x1: cx, y1: cy, z1: fromZ,
-            x2: cx, y2: cy, z2: z,
+            x2: cx, y2: cy, z2: approachZ,
             feed: opts.travelSpeed,
             beamOn: false,
             along0: 0, along1: 0,
           });
         }
-        engaged = z;
 
+        const startZ = Math.min(fromZ, approachZ);
+        const leadSteps = lead.slice(1);
+        let leadTotal = 0;
+        for (let i = 1; i < lead.length; i++) {
+          leadTotal += Math.hypot(lead[i].x - lead[i - 1].x, lead[i].y - lead[i - 1].y);
+        }
         let lx = cx;
         let ly = cy;
-        for (const p of lead.slice(1)) {
-          if (Math.hypot(p.x - lx, p.y - ly) < 1e-9) continue;
+        let lz = startZ;
+        let walked = 0;
+        const rampFeed = Math.min(seg.speed, Math.max(seg.plungeRate, seg.speed * 0.5));
+        for (const p of leadSteps) {
+          const stepLen = Math.hypot(p.x - lx, p.y - ly);
+          if (stepLen < 1e-9) continue;
+          walked += stepLen;
+          const frac = leadTotal > 1e-9 ? Math.min(1, walked / leadTotal) : 1;
+          const nextZ = startZ + (z - startZ) * frac;
           moves.push({
             ...common,
             kind: 'cut',
-            x1: lx, y1: ly, z1: z,
-            x2: p.x, y2: p.y, z2: z,
-            feed: seg.speed,
+            x1: lx, y1: ly, z1: lz,
+            x2: p.x, y2: p.y, z2: nextZ,
+            feed: Math.abs(nextZ - lz) > 1e-6 ? rampFeed : seg.speed,
             along0: 0, along1: 0,
           });
           lx = p.x;
           ly = p.y;
+          lz = nextZ;
         }
+        engaged = lz;
         cx = lx;
         cy = ly;
       } else if (!opts.laserMode && !isLink && Math.abs(z - (engaged ?? 0)) > 1e-6) {
@@ -1388,7 +1404,11 @@ function walkPath(geom: PathGeom, start: number, distance: number): Sample[] {
   let guard = 0;
   const maxSteps = Math.ceil(distance / geom.length + 2) * geom.points.length + 16;
   while (d < end - 1e-9 && guard++ < maxSteps) {
-    const local = geom.closed ? ((d % geom.length) + geom.length) % geom.length : d;
+    const rawLocal = geom.closed ? ((d % geom.length) + geom.length) % geom.length : d;
+    // Guard against floating-point wraparound where `rawLocal` lands within
+    // epsilon of `geom.length`: without snapping to 0, `geom.length - rawLocal`
+    // can underflow against `d` and stall the loop until `maxSteps`.
+    const local = geom.closed && rawLocal >= geom.length - 1e-9 ? 0 : rawLocal;
     let next = Infinity;
     for (let i = 0; i < geom.cum.length; i++) {
       if (geom.cum[i] > local + 1e-9) {
@@ -1398,9 +1418,9 @@ function walkPath(geom: PathGeom, start: number, distance: number): Sample[] {
     }
     if (!Number.isFinite(next)) {
       // Past the last vertex of a closed path: the wrap point is next.
-      next = d + (geom.length - local);
+      next = d + Math.max(geom.length - local, 1e-7);
     }
-    const step = Math.min(next, end);
+    const step = Math.min(Math.max(next, d + 1e-7), end);
     out.push({ ...pointAt(geom, step), along: step, z: 0 });
     d = step;
   }
@@ -1548,10 +1568,21 @@ function withTabBreaks(
       ? ((along % geom.length) + geom.length) % geom.length
       : along;
     for (const tab of seg.tabs) {
-      if (local >= tab.start && local <= tab.end) return tabTopZ;
+      if (local >= tab.start - 1e-9 && local <= tab.end + 1e-9) return tabTopZ;
+      // Short ramp UP onto the tab so the cutter stays at full cut depth along
+      // the entire edge until TAB_EXIT_RAMP_MM before the tab, instead of
+      // ramping diagonally across the whole span between tabs.
+      const before = geom.closed && geom.length > 0
+        ? ((tab.start - local) % geom.length + geom.length) % geom.length
+        : tab.start - local;
+      if (before > 0 && before < TAB_EXIT_RAMP_MM) {
+        return tabTopZ + ((z - tabTopZ) * before) / TAB_EXIT_RAMP_MM;
+      }
       // The far side of the tab is a descent into uncut material, so it is
       // spread over a short ramp rather than dropped vertically.
-      const past = local - tab.end;
+      const past = geom.closed && geom.length > 0
+        ? ((local - tab.end) % geom.length + geom.length) % geom.length
+        : local - tab.end;
       if (past > 0 && past < TAB_EXIT_RAMP_MM) {
         return tabTopZ + ((z - tabTopZ) * past) / TAB_EXIT_RAMP_MM;
       }
@@ -1559,17 +1590,22 @@ function withTabBreaks(
     return z;
   };
 
-  // Break the pass at every tab boundary, so the Z profile has vertices exactly
-  // where it changes slope instead of being sampled across the transition.
+  // Break the pass at every tab ramp boundary so the Z profile stays flat at
+  // full depth `z` until TAB_EXIT_RAMP_MM before `tab.start`, ramps up over
+  // TAB_EXIT_RAMP_MM, rides flat at `tabTopZ` across `[tab.start, tab.end]`,
+  // and ramps back down over TAB_EXIT_RAMP_MM.
   const breaks: number[] = [];
   const base = samples.length ? samples[0].along : 0;
   const end = samples.length ? samples[samples.length - 1].along : 0;
   const firstLap = geom.length > 0 ? Math.floor(base / geom.length) : 0;
   const lastLap = geom.length > 0 ? Math.ceil(end / geom.length) : 0;
   for (const tab of seg.tabs) {
-    for (const edge of [tab.start, tab.end, tab.end + TAB_EXIT_RAMP_MM]) {
-      // Tabs are positioned on the path, which a multi-lap helix may enter at
-      // any lap index, so cover every lap overlapped by [base, end].
+    for (const edge of [
+      tab.start - TAB_EXIT_RAMP_MM,
+      tab.start,
+      tab.end,
+      tab.end + TAB_EXIT_RAMP_MM,
+    ]) {
       for (let lapIdx = firstLap; lapIdx <= lastLap; lapIdx++) {
         const at = edge + lapIdx * geom.length;
         if (at > base + 1e-9 && at < end - 1e-9) breaks.push(at);

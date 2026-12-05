@@ -177,16 +177,16 @@ describe('tangential lead-in and lead-out', () => {
     expect(segments.every((s) => !s.leadIn)).toBe(true);
   });
 
-  it('descends in the cleared slot rather than plunging into material', () => {
+  it('ramps down along the lead-in arc without rapid-plunging below Z=0 or vertical plunging', () => {
     const d = doc();
     clearGeomBBoxCache();
     const { segments } = planToolpath(d);
     const finishIdx = segments.findIndex((s) => s.finishPass && s.leadIn);
     const { moves } = planProgramMoves(d);
     const forFinish = moves.filter((m) => m.segIndex === finishIdx);
-    // Roughing has already taken a whole tool width out of this ground, so the
-    // descent is a rapid through air — not the ramp the rule about entering
-    // material demands.
+    // Never rapid (`travel`) below Z=0 into uncut waste, and never plunge
+    // vertically: descend smoothly along the tangent lead-in arc.
+    expect(forFinish.some((m) => m.kind === 'travel' && m.z2 < 0)).toBe(false);
     expect(forFinish.some((m) => m.kind === 'plunge')).toBe(false);
     expect(forFinish.some((m) => m.kind === 'cut')).toBe(true);
   });

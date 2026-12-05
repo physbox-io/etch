@@ -110,22 +110,23 @@ export function perforationField(
   const size = floored(spec.sizeMm, 0.1);
   const slotLen = floored(spec.slotLengthMm, size);
   const isSlot = spec.shape === 'slot';
+  const verticalSlot = isSlot && spec.axis === 'y';
 
   // Rows sit closer together on a hex lattice, because alternate rows are
   // offset half a pitch and the spacing that matters is the diagonal.
   const rowStep = spec.lattice === 'hex' ? pitch * (Math.sqrt(3) / 2) : pitch;
 
   // The longest dimension of one hole decides how close two of them get.
-  const spanAlong = isSlot ? slotLen : size;
-  const spanAcross = size;
+  const spanX = isSlot ? (verticalSlot ? size : slotLen) : size;
+  const spanY = isSlot ? (verticalSlot ? slotLen : size) : size;
 
-  const cols = Math.max(0, Math.floor((wRegion - spanAlong) / pitch) + 1);
-  const rows = Math.max(0, Math.floor((hRegion - spanAcross) / rowStep) + 1);
+  const cols = Math.max(0, Math.floor((wRegion - spanX) / pitch) + 1);
+  const rows = Math.max(0, Math.floor((hRegion - spanY) / rowStep) + 1);
 
-  const usedW = cols > 0 ? (cols - 1) * pitch + spanAlong : 0;
-  const usedH = rows > 0 ? (rows - 1) * rowStep + spanAcross : 0;
-  const originX = (wRegion - usedW) / 2 + spanAlong / 2;
-  const originY = (hRegion - usedH) / 2 + spanAcross / 2;
+  const usedW = cols > 0 ? (cols - 1) * pitch + spanX : 0;
+  const usedH = rows > 0 ? (rows - 1) * rowStep + spanY : 0;
+  const originX = (wRegion - usedW) / 2 + spanX / 2;
+  const originY = (hRegion - usedH) / 2 + spanY / 2;
 
   const cxMid = wRegion / 2;
   const cyMid = hRegion / 2;
@@ -149,7 +150,7 @@ export function perforationField(
     for (let c = 0; c < cols; c++) {
       const cx = originX + c * pitch + offset;
       // A hex row that has been shifted can push its last hole past the edge.
-      if (cx + spanAlong / 2 > wRegion || cx - spanAlong / 2 < 0) continue;
+      if (cx + spanX / 2 > wRegion || cx - spanX / 2 < 0) continue;
 
       const k = Math.max(0, Math.min(1, scaleAt(cx, cy)));
       const w = size * k;
@@ -160,12 +161,21 @@ export function perforationField(
         // A stadium: two straight sides closed by semicircular ends.
         const rr = w / 2;
         const half = Math.max(0, l / 2 - rr);
-        d +=
-          ` M ${round(cx - half)},${round(cy - rr)}` +
-          ` L ${round(cx + half)},${round(cy - rr)}` +
-          ` a ${round(rr)},${round(rr)} 0 0,1 0,${round(2 * rr)}` +
-          ` L ${round(cx - half)},${round(cy + rr)}` +
-          ` a ${round(rr)},${round(rr)} 0 0,1 0,${round(-2 * rr)} Z`;
+        if (verticalSlot) {
+          d +=
+            ` M ${round(cx - rr)},${round(cy - half)}` +
+            ` L ${round(cx - rr)},${round(cy + half)}` +
+            ` a ${round(rr)},${round(rr)} 0 0,0 ${round(2 * rr)},0` +
+            ` L ${round(cx + rr)},${round(cy - half)}` +
+            ` a ${round(rr)},${round(rr)} 0 0,0 ${round(-2 * rr)},0 Z`;
+        } else {
+          d +=
+            ` M ${round(cx - half)},${round(cy - rr)}` +
+            ` L ${round(cx + half)},${round(cy - rr)}` +
+            ` a ${round(rr)},${round(rr)} 0 0,1 0,${round(2 * rr)}` +
+            ` L ${round(cx - half)},${round(cy + rr)}` +
+            ` a ${round(rr)},${round(rr)} 0 0,1 0,${round(-2 * rr)} Z`;
+        }
         holeArea += half * 2 * w + Math.PI * rr * rr;
       } else {
         const rr = w / 2;
@@ -180,12 +190,16 @@ export function perforationField(
       // The web to the neighbour along the row, and to the row below. On a hex
       // lattice the nearer neighbour is the diagonal one, which is why the
       // lattice choice changes the answer and not just the look.
-      const along = pitch - (isSlot ? l : w);
+      const along = pitch - (isSlot && !verticalSlot ? l : w);
       const down =
         spec.lattice === 'hex'
-          ? Math.hypot(pitch / 2, rowStep) - w
-          : rowStep - w;
-      minWeb = Math.min(minWeb, along, down);
+          ? Math.hypot(pitch / 2, rowStep) - (isSlot && verticalSlot ? l : w)
+          : rowStep - (isSlot && verticalSlot ? l : w);
+      // For a single-column or single-row strip, only check spacing along the
+      // axis that actually has multiple holes.
+      const webAlong = cols > 1 ? along : Infinity;
+      const webDown = rows > 1 ? down : Infinity;
+      minWeb = Math.min(minWeb, webAlong, webDown);
     }
   }
 
@@ -219,6 +233,7 @@ export function planPerforation(
     slotLengthMm: floored(opts.slotLengthMm, size),
     pitchMm: pitch,
     ramp: opts.ramp,
+    ...(opts.axis ? { axis: opts.axis } : {}),
   };
   const { d, holes, minWebMm: minWeb, openArea } = perforationField(width, height, spec);
 
@@ -261,6 +276,14 @@ export function planPerforation(
   for (const el of doc.elements) {
     if (el.visible === false || el.type === 'erase') continue;
     const b = getBedBBox(el);
+    // An unfilled outer perimeter enclosing the perforation region is the panel
+    // being perforated, not artwork inside it.
+    const enclosesRegion =
+      b.minX <= x + 1e-3 &&
+      b.minX + b.width >= x + width - 1e-3 &&
+      b.minY <= y + 1e-3 &&
+      b.minY + b.height >= y + height - 1e-3;
+    if (enclosesRegion && el.machining !== 'filled') continue;
     if (
       x + width > b.minX &&
       x < b.minX + b.width &&

@@ -1194,7 +1194,12 @@ export function planToolpath(
                 // another element's.
                 bBoxArea: -1,
                 linkTolerance: MAX_LINK_MM,
-                fillGroup,
+                // The final pocket ring IS the inset boundary wall. Marking it
+                // as an outline (`fillGroup: -1`) when `hatchOutline !== false`
+                // lets air-cut dry runs trace the real pocket boundary without
+                // cutting the boundary a second time.
+                fillGroup:
+                  el.hatchOutline !== false && i === pocket.rings.length - 1 ? -1 : fillGroup,
               })
             );
           });
@@ -1248,6 +1253,11 @@ export function planToolpath(
           }
         }
         if (el.hatchOutline === false) continue;
+        // On CNC, `pocketRings` already machines the exact inset boundary
+        // (both outer perimeter and any inner island walls) as its outermost
+        // ring(s). Falling through to re-cut `lineContours` would trace the
+        // entire pocket boundary a second time.
+        if (pocket && pocket.rings.length > 0) continue;
       }
 
       /**
@@ -1679,13 +1689,15 @@ export function planToolpath(
     if (deduped.affected > 0) {
       segments.length = 0;
       segments.push(...deduped.segments);
-      notes.push(routine(
-        `${Math.round(deduped.removedMm)} mm of doubled-up line removed across ` +
-          `${deduped.affected} path${deduped.affected === 1 ? '' : 's'}: shapes that share an edge ` +
-          `now have it cut once. Cutting it twice ` +
-          `${options.laserMode ? 'comes out darker there, and burns through where nothing else does' : 'sends the cutter down a slot that is already air'}. ` +
-          `Turn this off in the advanced options if a doubled line was the intent.`
-      ));
+      if (Math.round(deduped.removedMm) > 0) {
+        notes.push(routine(
+          `${Math.round(deduped.removedMm)} mm of doubled-up line removed across ` +
+            `${deduped.affected} path${deduped.affected === 1 ? '' : 's'}: shapes that share an edge ` +
+            `now have it cut once. Cutting it twice ` +
+            `${options.laserMode ? 'comes out darker there, and burns through where nothing else does' : 'sends the cutter down a slot that is already air'}. ` +
+            `Turn this off in the advanced options if a doubled line was the intent.`
+        ));
+      }
     }
   }
 
@@ -1787,6 +1799,16 @@ export function planToolpath(
   segments.sort((a, b) => {
     const opDelta = OPERATION_ORDER[a.type] - OPERATION_ORDER[b.type];
     if (opDelta !== 0) return opDelta;
+    // Across cut layers, inner contours (including generator layers such as
+    // living_hinge, perforation, and registration) must cut before enclosing
+    // outer perimeters even when those generator layers were appended after
+    // the main `cut` layer.
+    if (options.innerContourFirst && a.type === 'cut' && b.type === 'cut') {
+      const finishDelta = (a.finishPass ? 1 : 0) - (b.finishPass ? 1 : 0);
+      if (finishDelta !== 0) return finishDelta;
+      const areaDelta = a.bBoxArea - b.bBoxArea;
+      if (Math.abs(areaDelta) > 1e-6) return areaDelta;
+    }
     const layerDelta = (layerOrder.get(a.layerId) ?? 0) - (layerOrder.get(b.layerId) ?? 0);
     if (layerDelta !== 0) return layerDelta;
     /*
@@ -2883,12 +2905,31 @@ function applyBridges(
   let contours = 0;
   let bridges = 0;
 
+  // Closed cut contours across the job, used to identify small interior waste
+  // holes (e.g. 5–6 mm mounting/elastic holes) that should drop free rather
+  // than being held by 3 bridges that are impossible to snap out cleanly.
+  const closedCuts = segments.filter((s) => s.type === 'cut' && s.isClosed && s.points.length >= 4);
+  const MIN_HOLE_BRIDGE_PERIMETER_MM = 35;
+
   for (const seg of segments) {
     if (!asking.has(seg.layerId) || seg.type !== 'cut' || !seg.isClosed) {
       out.push(seg);
       continue;
     }
-    const spans = planBridgeSpans(pathLength(seg.points), width);
+    const perim = pathLength(seg.points);
+    if (perim < MIN_HOLE_BRIDGE_PERIMETER_MM && seg.points.length > 0) {
+      const enclosed = closedCuts.some(
+        (other) =>
+          other !== seg &&
+          other.bBoxArea > seg.bBoxArea &&
+          pointInPolygon(seg.points[0], other.points)
+      );
+      if (enclosed) {
+        out.push(seg);
+        continue;
+      }
+    }
+    const spans = planBridgeSpans(perim, width);
     if (spans.length === 0) {
       // Too small to bridge. Said nowhere: a part this size is lighter than the
       // bridges that would hold it, and the honest outcome is the cut it asked

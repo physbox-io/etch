@@ -99,10 +99,25 @@ export function rasterSampler(el: EtchElement): (x: number, y: number) => number
     return gray[cy * iw + cx];
   };
 
+  // A dithered image is already pure binary (every pixel 0 or 255). Bilinear
+  // interpolation would blur those dots back into mid-greys whenever the scan
+  // pitch doesn't match the pixel pitch, defeating dithering. Use nearest
+  // neighbour for binary rasters and bilinear for continuous-tone images.
+  let isBinary = gray.length > 0;
+  for (let i = 0; i < gray.length; i++) {
+    if (gray[i] !== 0 && gray[i] !== 255) {
+      isBinary = false;
+      break;
+    }
+  }
+
   return (x: number, y: number) => {
     if (x < 0 || y < 0 || x > w || y > h) return 0;
     const fx = (x / w) * (iw - 1);
     const fy = (y / h) * (ih - 1);
+    if (isBinary) {
+      return at(Math.round(fx), Math.round(fy)) === 0 ? 1 : 0;
+    }
     const x0 = Math.floor(fx);
     const y0 = Math.floor(fy);
     const tx = fx - x0;

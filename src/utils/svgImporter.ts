@@ -296,7 +296,7 @@ export function importSVG(svgContent: string, opts: { layerIdPrefix?: string } =
       speed: 600,
       power: 80,
       passes: 1,
-      zDepth: 2,
+      zDepth: op === 'cut' ? 3.3 : 0.3,
     });
     return id;
   };
@@ -449,7 +449,7 @@ export function importSVG(svgContent: string, opts: { layerIdPrefix?: string } =
 
     elements.push({
       id: `imported_${++count}_${Date.now()}`,
-      name: `Imported ${node.tagName.toLowerCase()} ${count}`,
+      name: labelOf(node) || `Imported ${node.tagName.toLowerCase()} ${count}`,
       type: 'path',
       layerId: layerFor(stroke, label, style.operation),
       x: 0,

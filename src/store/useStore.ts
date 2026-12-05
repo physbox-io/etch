@@ -1569,13 +1569,11 @@ export const useStore = create<EtchStore>((set, get) => ({
       forgetRecent(`user:${name}`);
       set((state) => ({
         userPresetNames: Object.keys(presets).sort(),
+        activePreset: state.activePreset === `user:${name}` ? '' : state.activePreset,
         tabs: state.tabs.map((t) =>
           t.activePreset === `user:${name}` ? { ...t, activePreset: '' } : t
         ),
       }));
-      if (get().activePreset === `user:${name}`) {
-        get().loadPreset(DEFAULT_PRESET_ID);
-      }
     } catch (e) {
       console.error('Failed to delete user preset', e);
     }

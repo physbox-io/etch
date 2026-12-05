@@ -214,6 +214,8 @@ export interface PerforationSpec {
   /** Centre to centre, in mm. */
   pitchMm: number;
   ramp: PerforationRamp;
+  /** Slot orientation: `'x'` (horizontal, default) or `'y'` (vertical). Ignored for round holes. */
+  axis?: 'x' | 'y';
 }
 
 /** The numbers a living hinge's slits are laid out from. See `livingHinge.ts`. */

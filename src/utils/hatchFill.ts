@@ -141,10 +141,11 @@ export function hatchRegion(
 
     xs.sort((p, q) => p - q);
 
-    // Even-odd: fill between crossing pairs.
+    // Even-odd: fill between crossing pairs. Drop degenerate micro-slivers
+    // (< 0.02 mm) that round to zero-length laser-on moves in 3-decimal G-code.
     const spans: Array<[number, number]> = [];
     for (let i = 0; i + 1 < xs.length; i += 2) {
-      if (xs[i + 1] - xs[i] > 1e-6) spans.push([xs[i], xs[i + 1]]);
+      if (xs[i + 1] - xs[i] > 0.02) spans.push([xs[i], xs[i + 1]]);
     }
     if (spans.length === 0) continue;
 

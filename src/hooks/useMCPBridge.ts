@@ -122,6 +122,7 @@ export const SWITCH_COMMANDS: readonly string[] = [
   'etch_save_preset', 'SAVE_PRESET',
   'etch_delete_preset', 'DELETE_PRESET',
   'etch_add_element', 'ADD_ELEMENT',
+  'etch_delete_element', 'DELETE_ELEMENT',
   'etch_generate_gcode', 'GENERATE_GCODE',
   'etch_list_clipart', 'LIST_CLIPART',
   'etch_add_clipart', 'ADD_CLIPART',
@@ -213,7 +214,11 @@ export async function handleMCPCommand(cmd: string, msg: MCPMessage): Promise<MC
       // an agent that only wants to resize the stock or switch machine sends
       // those fields alone, and dropping the layers it left out would leave
       // nothing to cut. sanitizeDoc in the store repairs whatever is left.
-      store.setDocument({ ...store.document, ...doc });
+      const merged = { ...store.document, ...doc };
+      if (doc.machine === 'cnc' && !Array.isArray(doc.tools) && (!merged.tools || merged.tools.length <= 1)) {
+        merged.tools = store.cncTools;
+      }
+      store.setDocument(merged);
       const next = useStore.getState().document;
       return { ok: true, elementCount: next.elements.length, document: next };
     }
@@ -477,34 +482,51 @@ export async function handleMCPCommand(cmd: string, msg: MCPMessage): Promise<MC
       }
 
       const result = importSVG(svgContent);
-      // Rename colliding incoming layer IDs (`svg_1`, `svg_2`, …) instead of
-      // dropping them, so a second SVG's guide/etch layer is not merged into
-      // an earlier import's cut layer.
+      const append = msg.append === true;
+      const effectiveThickness = thickness ?? doc.stockThickness ?? 3;
+      // Reuse matching existing layers (same operation and colour) when
+      // possible; otherwise rename colliding IDs and derive sensible zDepth
+      // from stock thickness for cut layers vs shallow engraving for etch.
       const taken = new Set(doc.layers.map((l) => l.id));
-      const renamed = new Map<string, string>();
+      const remapped = new Map<string, string>();
+      const newLayers: typeof result.layers = [];
       for (const l of result.layers) {
-        if (!taken.has(l.id)) {
-          taken.add(l.id);
+        const match = doc.layers.find(
+          (existing) =>
+            existing.operation === l.operation &&
+            existing.color.toLowerCase() === l.color.toLowerCase()
+        );
+        if (match) {
+          remapped.set(l.id, match.id);
           continue;
         }
-        let n = 2;
-        while (taken.has(`${l.id}_${n}`)) n++;
-        renamed.set(l.id, `${l.id}_${n}`);
-        taken.add(`${l.id}_${n}`);
+        let targetId = l.id;
+        if (taken.has(targetId)) {
+          let n = 2;
+          while (taken.has(`${l.id}_${n}`)) n++;
+          targetId = `${l.id}_${n}`;
+        }
+        taken.add(targetId);
+        remapped.set(l.id, targetId);
+        newLayers.push({
+          ...l,
+          id: targetId,
+          zDepth: l.operation === 'cut' ? effectiveThickness + 0.3 : 0.3,
+        });
       }
-      const newLayers = result.layers.map((l) => ({ ...l, id: renamed.get(l.id) ?? l.id }));
       const placed = trueSize ? placeUnscaled(result.elements, result.bounds, doc.width, doc.height) : null;
       const rawElements = (placed ? placed.elements : result.elements).map(
-        (el) => ({ ...el, layerId: renamed.get(el.layerId) ?? el.layerId })
+        (el) => ({ ...el, layerId: remapped.get(el.layerId) ?? el.layerId })
       );
       store.setDocument({
         ...doc,
+        ...(!append ? { id: `doc_svg_${Date.now()}`, notecard: undefined } : {}),
         ...(typeof msg.name === 'string' && msg.name ? { name: msg.name } : {}),
         ...(thickness ? { stockThickness: thickness } : {}),
         ...(machine ? { machine } : {}),
         ...(material ? { material } : {}),
         layers: [...doc.layers, ...newLayers],
-        elements: rawElements,
+        elements: append ? [...doc.elements, ...rawElements] : rawElements,
       });
       return {
         ok: true,
@@ -621,11 +643,21 @@ export async function handleMCPCommand(cmd: string, msg: MCPMessage): Promise<MC
         return { ok: true, addedId: built.id };
       }
 
+      const resolvedLayerId = el.layerId || 'cut';
+      const targetLayer = store.document.layers.find((l) => l.id === resolvedLayerId);
+      const defaultStroke = targetLayer?.color || '#ef4444';
+      const elType = el.type || 'rect';
+      const isClosedShape = ['rect', 'circle', 'polygon', 'star', 'path', 'text'].includes(elType);
+      const defaultMachining =
+        el.machining === undefined && targetLayer?.operation === 'fill' && isClosedShape
+          ? 'filled'
+          : undefined;
+
       let fullEl = {
         id: el.id || `el_${Date.now()}`,
         name: el.name || 'Agent Element',
-        type: el.type || 'rect',
-        layerId: el.layerId || 'cut',
+        type: elType,
+        layerId: resolvedLayerId,
         // Centre of the stock, not a fixed 100,100 — which is off the
         // material entirely on anything smaller than the default bed.
         x: el.x ?? store.document.width / 2,
@@ -635,8 +667,9 @@ export async function handleMCPCommand(cmd: string, msg: MCPMessage): Promise<MC
         scaleY: el.scaleY ?? 1,
         opacity: el.opacity ?? 1,
         strokeWidth: el.strokeWidth ?? 0.5,
-        strokeColor: el.strokeColor || '#ef4444',
+        strokeColor: el.strokeColor || defaultStroke,
         fillColor: el.fillColor || 'none',
+        ...(defaultMachining ? { machining: defaultMachining } : {}),
         visible: true,
         locked: false,
         ...el,
@@ -717,6 +750,21 @@ export async function handleMCPCommand(cmd: string, msg: MCPMessage): Promise<MC
           category: s.category,
         })),
       };
+
+    case 'etch_delete_element':
+    case 'DELETE_ELEMENT': {
+      const ids: string[] = Array.isArray(msg.ids)
+        ? msg.ids.filter((id: unknown): id is string => typeof id === 'string' && id.length > 0)
+        : typeof (msg.elementId || msg.id) === 'string' && (msg.elementId || msg.id)
+          ? [msg.elementId || msg.id]
+          : [];
+      if (ids.length === 0) return { ok: false, error: 'id (or ids) is required' };
+      const existing = new Set(store.document.elements.map((e) => e.id));
+      const toDelete = ids.filter((id) => existing.has(id));
+      if (toDelete.length === 0) return { ok: false, error: `No matching element found for ${ids.join(', ')}` };
+      store.deleteElements(toDelete);
+      return { ok: true, deletedIds: toDelete, remainingCount: useStore.getState().document.elements.length };
+    }
 
     case 'etch_add_clipart':
     case 'ADD_CLIPART': {
@@ -804,13 +852,28 @@ export async function handleMCPCommand(cmd: string, msg: MCPMessage): Promise<MC
         };
       }
 
+      // Optional explicit placement (`x`, `y` in mm) shifts both the image and
+      // any cutout outline together from their default centered position.
+      const hasX = typeof msg.x === 'number' && Number.isFinite(msg.x);
+      const hasY = typeof msg.y === 'number' && Number.isFinite(msg.y);
+      const placedElement =
+        element && (hasX || hasY)
+          ? { ...element, x: hasX ? msg.x : element.x, y: hasY ? msg.y : element.y }
+          : element;
+      const dx = placedElement && element ? placedElement.x - element.x : 0;
+      const dy = placedElement && element ? placedElement.y - element.y : 0;
+      const placedOutline =
+        outline && (dx !== 0 || dy !== 0)
+          ? { ...outline, x: outline.x + dx, y: outline.y + dy }
+          : outline;
+
       // The layers first: an element added to a document without its layer
       // would reference one that does not exist yet, and an element on a
       // missing layer draws on the canvas but is never machined.
       if (newShadeLayer) store.addLayer(newShadeLayer);
       if (newCutLayer) store.addLayer(newCutLayer);
-      if (element) store.addElement(element);
-      if (outline) store.addElement(outline);
+      if (placedElement) store.addElement(placedElement);
+      if (placedOutline) store.addElement(placedOutline);
       return {
         ok: true,
         addedId: element?.id,
@@ -850,12 +913,18 @@ export async function handleMCPCommand(cmd: string, msg: MCPMessage): Promise<MC
         notes.push('The region reached the edge of the stock: the point was outside every closed shape, so this is the background.');
       }
       if (result.sealed) notes.push('A hairline gap in the outline was sealed to keep the fill in.');
+      const elBox = getBedBBox(el);
       return {
         ok: true,
         addedId: el.id,
         layerId,
         areaMm2: round3(result.areaMm2),
-        bounds: { x: round3(result.x), y: round3(result.y) },
+        bounds: {
+          x: round3(elBox.minX),
+          y: round3(elBox.minY),
+          width: round3(elBox.width),
+          height: round3(elBox.height),
+        },
         openToStock: result.openToStock,
         sealed: result.sealed,
         note: notes.join(' ') || undefined,
@@ -1159,6 +1228,7 @@ export async function handleMCPCommand(cmd: string, msg: MCPMessage): Promise<MC
       const lattice = msg.lattice === 'grid' ? 'grid' as const : 'hex' as const;
       const shape = msg.shape === 'slot' ? 'slot' as const : 'round' as const;
       const ramp = msg.ramp === 'linear' || msg.ramp === 'radial' ? msg.ramp : 'none' as const;
+      const axis = msg.axis === 'y' ? ('y' as const) : msg.axis === 'x' ? ('x' as const) : undefined;
       const opts = {
         x: num(msg.x, derived.x),
         y: num(msg.y, derived.y),
@@ -1170,6 +1240,7 @@ export async function handleMCPCommand(cmd: string, msg: MCPMessage): Promise<MC
         sizeMm: num(msg.sizeMm, derived.sizeMm),
         slotLengthMm: num(msg.slotLengthMm, derived.slotLengthMm),
         pitchMm: num(msg.pitchMm, derived.pitchMm),
+        ...(axis ? { axis } : {}),
       };
       for (const [k, v] of Object.entries(opts)) {
         if (typeof v === 'number' && !Number.isFinite(v)) {
