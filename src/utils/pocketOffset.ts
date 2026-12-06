@@ -118,6 +118,8 @@ export function pocketRings(
   const rings: Pt[][] = [];
   /** Which offset step each ring came from, so slotting rings can be found. */
   const levels: number[] = [];
+  /** True for hole (island) rings, which enclose solid material and shrink inward. */
+  const isIsland: boolean[] = [];
   /*
    * The wall pass is the region itself — the caller has already inset it — and
    * every ring after it steps one stepover further in. The loop is bounded by
@@ -142,26 +144,35 @@ export function pocketRings(
     }
 
     if (paths.length === 0) break;
-    const converted = fromClipperPaths(paths).filter((c) => c.length >= 3);
-    if (converted.length === 0) break;
-    for (const c of converted) {
+    let added = 0;
+    for (const rawPath of paths) {
+      if (rawPath.length < 3) continue;
+      // Negative Clipper area marks a hole (island) loop: solid material lies
+      // inside the loop rather than outside, and successive clearing passes
+      // shrink inward towards the island wall from an outer ring already cut.
+      const island = ClipperLib.Clipper.Area(rawPath) < 0;
+      const c = fromClipperPaths([rawPath])[0];
+      if (!c || c.length < 3) continue;
       /*
-       * Every ring but the one that opens the cut has stock on its outer side
-       * only, because the ring inside it has already gone. Material outside
-       * means the loop is cut anti-clockwise to climb-mill — see
-       * `orientForClimb`. The opening ring is a slot with stock on both sides,
-       * where neither direction is climb and this one is simply consistent
-       * with the rest.
+       * Outer rings have stock on their outer side (opened from inside), so
+       * they climb-mill anti-clockwise (`'outside'`). Island rings have solid
+       * stock inside them (opened from outside), so they climb-mill clockwise
+       * (`'inside'`). Opening slot rings have stock on both sides; matching
+       * their family keeps direction consistent.
        */
-      rings.push(orientForClimb(close(c), 'outside', emitFlipsY));
+      rings.push(orientForClimb(close(c), island ? 'inside' : 'outside', emitFlipsY));
       levels.push(i);
+      isIsland.push(island);
+      added++;
     }
+    if (added === 0) break;
   }
 
   // Innermost first: the rings were generated outermost first, and the order
   // they are cut in is the whole argument above.
   rings.reverse();
   levels.reverse();
+  isIsland.reverse();
 
   /*
    * Start each ring at the point nearest where the last one finished.
@@ -180,7 +191,7 @@ export function pocketRings(
 
   return {
     rings,
-    engagement: engagementOf(rings, levels, stepover, toolDiameter),
+    engagement: engagementOf(rings, levels, isIsland, stepover, toolDiameter),
     tooNarrow: rings.length === 0,
   };
 }
@@ -204,6 +215,7 @@ export function pocketRings(
 function engagementOf(
   rings: Pt[][],
   levels: number[],
+  isIsland: boolean[],
   stepover: number,
   toolDiameter?: number
 ): number[] {
@@ -216,7 +228,11 @@ function engagementOf(
     const inner = levels[i] + 1;
     for (let j = 0; j < rings.length; j++) {
       if (levels[j] !== inner) continue;
-      if (encloses(ring, rings[j][0])) return opened;
+      // Outer rings step outward from an already-cut smaller ring inside them.
+      // Island rings step inward from an already-cut larger ring enclosing them.
+      if (isIsland[i] ? encloses(rings[j], ring[0]) : encloses(ring, rings[j][0])) {
+        return opened;
+      }
     }
     return 1;
   });

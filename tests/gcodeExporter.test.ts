@@ -352,7 +352,9 @@ describe('air cut dry run', () => {
     expect(boundaries.length).toBeGreaterThan(0);
     // Every boundary is a real planned outline, and no scanline survived.
     expect(boundaries.every((b) => !b.isBox)).toBe(true);
-    expect(boundaries.length).toBe(segments.filter((s) => s.fillGroup < 0).length);
+    expect(boundaries.length).toBe(
+      segments.filter((s) => s.fillGroup < 0 || s.isPocketWall).length
+    );
   });
 
   it('stands a box in for a fill that has no outline of its own', () => {

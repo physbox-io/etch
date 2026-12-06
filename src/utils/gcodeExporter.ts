@@ -477,6 +477,15 @@ export interface GCodeSegment {
    */
   fillGroup: number;
   /**
+   * True on the outermost wall ring of a CNC pocket when `hatchOutline !== false`.
+   *
+   * Keeping its `fillGroup` lets the move planner rotate and link the final
+   * ring at depth from the ring before it, while this flag tells
+   * `planAirCutBoundaries` to still trace it as a real outline rather than
+   * collapsing it into a fill bounding box.
+   */
+  isPocketWall?: boolean;
+  /**
    * Darkness at each point of a shaded image, 0–1, parallel to `points`.
    *
    * Absent on everything else, and its presence is what tells the mover this
@@ -1195,12 +1204,14 @@ export function planToolpath(
                 // another element's.
                 bBoxArea: -1,
                 linkTolerance: MAX_LINK_MM,
-                // The final pocket ring IS the inset boundary wall. Marking it
-                // as an outline (`fillGroup: -1`) when `hatchOutline !== false`
-                // lets air-cut dry runs trace the real pocket boundary without
-                // cutting the boundary a second time.
-                fillGroup:
-                  el.hatchOutline !== false && i === pocket.rings.length - 1 ? -1 : fillGroup,
+                // Keep `fillGroup` on every ring — including the final wall — so
+                // the move planner can rotate and link it at depth from the ring
+                // before it. Tag the final ring `isPocketWall` when
+                // `hatchOutline !== false` so air-cut dry runs still trace the
+                // real pocket boundary without cutting it a second time.
+                fillGroup,
+                isPocketWall:
+                  el.hatchOutline !== false && i === pocket.rings.length - 1 ? true : undefined,
               })
             );
           });
@@ -2423,6 +2434,7 @@ function makeSegment(
     linkTolerance: number;
     linkFrom?: Pt | null;
     fillGroup?: number;
+    isPocketWall?: boolean;
     tabs?: TabSpan[];
     intensities?: number[];
     shadePitch?: number;
@@ -2453,6 +2465,7 @@ function makeSegment(
     linkTolerance: geom.linkTolerance,
     linkFrom: geom.linkFrom ?? null,
     fillGroup: geom.fillGroup ?? -1,
+    ...(geom.isPocketWall ? { isPocketWall: true } : {}),
     points: geom.points,
     ...(geom.intensities ? { intensities: geom.intensities, shadePitch: geom.shadePitch } : {}),
     ...(geom.drill ? { drill: geom.drill } : {}),
@@ -3384,30 +3397,34 @@ function leadAtStart(
   const inward: Pt = { x: -tangent.y, y: tangent.x };
   const probe = { x: start.x + inward.x * 1e-3, y: start.y + inward.y * 1e-3 };
   const pointsIn = pointInPolygon(probe, contour);
-  const toEnclosed = pointsIn ? inward : { x: -inward.x, y: -inward.y };
 
   // Waste is the enclosed side for a hole, and the other side for a part.
-  const waste = isHole ? toEnclosed : { x: -toEnclosed.x, y: -toEnclosed.y };
+  // Expressed as a +90° / -90° turn from the travel direction so both entry
+  // and exit arcs are perpendicular to their own tangent, even at a corner.
+  const wasteSign = pointsIn === isHole ? 1 : -1;
 
   const arc = (at: Pt, along: Pt, entering: boolean): Pt[] => {
+    const waste = { x: -along.y * wasteSign, y: along.x * wasteSign };
     const centre = { x: at.x + waste.x * radius, y: at.y + waste.y * radius };
     const pts: Pt[] = [];
     for (let i = 0; i <= LEAD_ARC_STEPS; i++) {
       const t = (i / LEAD_ARC_STEPS) * (Math.PI / 2);
-      // Sweeping from a quarter turn back along the travel direction, round to
-      // the contour point itself — reversed for the lead-out, which leaves it.
+      // Entering sweeps from a quarter turn behind `at` round to `at` along
+      // `+along`; leaving sweeps from `at` forward along `+along` round a
+      // quarter turn out into waste.
       const a = entering ? Math.PI / 2 - t : t;
+      const alongSign = entering ? -1 : 1;
       const radial = {
-        x: -waste.x * Math.cos(a) - along.x * Math.sin(a),
-        y: -waste.y * Math.cos(a) - along.y * Math.sin(a),
+        x: -waste.x * Math.cos(a) + alongSign * along.x * Math.sin(a),
+        y: -waste.y * Math.cos(a) + alongSign * along.y * Math.sin(a),
       };
       pts.push({ x: centre.x + radial.x * radius, y: centre.y + radial.y * radius });
     }
-    return entering ? pts : pts.map((p) => p).reverse();
+    return pts;
   };
 
   const leadIn = arc(start, tangent, true);
-  const leadOut = arc(end, outTangent, false).reverse();
+  const leadOut = arc(end, outTangent, false);
 
   const onStock = (p: Pt) =>
     p.x >= -LEAD_STOCK_EPS && p.y >= -LEAD_STOCK_EPS &&
@@ -4488,7 +4505,9 @@ export function planAirCutBoundaries(segments: GCodeSegment[]): AirCutBoundary[]
     // A hatch scanline is one with a fill group, not one on a layer whose
     // operation happens to be called "fill": an unfilled element on a fill
     // layer is an outline like any other, and is exactly what a dry run traces.
-    if (seg.fillGroup >= 0) {
+    // A pocket's outermost wall ring keeps its `fillGroup` for at-depth linking
+    // in the move planner, but `isPocketWall` marks it as a real outline here.
+    if (seg.fillGroup >= 0 && !seg.isPocketWall) {
       if (group && group.fillGroup !== seg.fillGroup) flushGroup();
       if (!group) {
         group = { fillGroup: seg.fillGroup, layerId: seg.layerId, speed: seg.speed, pts: [] };
