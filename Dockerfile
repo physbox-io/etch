@@ -3,14 +3,18 @@ FROM node:20-slim AS builder
 
 WORKDIR /app
 
-# Copy the entire project context
-COPY . .
+# Install dependencies from the lockfile first for layer caching and reproducibility
+COPY package.json package-lock.json .npmrc ./
 
 ARG GITHUB_TOKEN
 ENV GITHUB_TOKEN=$GITHUB_TOKEN
 
+RUN npm ci
+
+# Copy the rest of the project context
+COPY . .
+
 # Build the frontend application
-RUN npm install
 # `build:image`, not `build`: the latter is `tsc -b && vite build`, and the
 # typecheck half already ran in CI, which is what gates this image being built
 # at all. Both tsconfigs are noEmit, so `tsc -b` produces nothing vite needs -

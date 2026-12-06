@@ -172,7 +172,10 @@ export const GCodePreviewModal: React.FC = () => {
   const setSelectionOnly = (on: boolean) => setSelectionOnlyFor(on ? selectionKey : null);
   const selectionCount = selectedIds.length;
 
-  useEffect(() => webSerialManager.subscribe(setMachine), []);
+  useEffect(() => {
+    if (!isGCodeModalOpen) return;
+    return webSerialManager.subscribe(setMachine);
+  }, [isGCodeModalOpen]);
 
   // Text without usable outlines contributes nothing to the toolpath.
   const unvectorized = useMemo(
@@ -192,6 +195,13 @@ export const GCodePreviewModal: React.FC = () => {
    * planning without it falls back to whatever the browser last stored — which
    * is exactly the copy the operator may have just edited away from.
    */
+  const subsetIds = useMemo(
+    () => (selectionOnly && selectedIds.length ? selectedIds : undefined),
+    // Only recompute when selectionOnly is active; when false, return stable undefined.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [selectionOnly, selectionOnly ? selectionKey : '']
+  );
+
   const exportOpts = useMemo(
     () => ({
       laserMode,
@@ -204,11 +214,11 @@ export const GCodePreviewModal: React.FC = () => {
       finishPass,
       leadInOut,
       customCncTools: cncTools,
-      // `selectedIds` is read only when the box is ticked, so moving the
+      // `subsetIds` is undefined whenever the box is unticked, so moving the
       // selection during an ordinary export does not re-plan the job.
-      selectionOnly: selectionOnly && selectedIds.length ? selectedIds : undefined,
+      selectionOnly: subsetIds,
     }),
-    [laserMode, innerContourFirst, travelSpeed, travelOptimization, passOrder, removeOverlaps, overscan, finishPass, leadInOut, cncTools, selectionOnly, selectedIds]
+    [laserMode, innerContourFirst, travelSpeed, travelOptimization, passOrder, removeOverlaps, overscan, finishPass, leadInOut, cncTools, subsetIds]
   );
   /** True when the program on screen is a subset of the drawing. */
   const cuttingSubset = selectionOnly && selectedIds.length > 0;

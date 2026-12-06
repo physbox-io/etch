@@ -4,68 +4,26 @@ import type {
   TraceImagePayload,
 } from '../workers/cam.worker';
 import {
+  executeCamRequest,
+  type CamRequestPayload,
+  type TraceResult,
+} from './camExecute';
+import {
   readLaserKerf,
   readLaserSource,
   readMotionProfile,
   readSpindleRange,
 } from './machineSettings';
 import { readCncTools } from './tooling';
-import {
-  traceMarchingSquares,
-  traceCutoutOutline,
-  generateHalftoneCompoundPath,
-  generateScanlinePaths,
-  type ImageProcessOptions,
-} from './imageProcessor';
-import { hatchContours } from './hatchFill';
-import { planToolpath, generateGCode, type GCodeOptions } from './gcodeExporter';
-import { buildTimeline, type Timeline } from './toolpathTimeline';
-import { fitArcsToPolyline, type PathCommand } from './arcFitting';
+import type { ImageProcessOptions } from './imageProcessor';
+import type { planToolpath, GCodeOptions } from './gcodeExporter';
+import type { Timeline } from './toolpathTimeline';
+import type { PathCommand } from './arcFitting';
 import type { Pt } from './pathFlatten';
 import type { EtchDocument } from '../types/etch';
-import { floodFillRegion, type FloodFillFailure, type FloodFillResult } from './floodFill';
+import type { FloodFillFailure, FloodFillResult } from './floodFill';
 
-export interface TraceResult {
-  mode: 'vector' | 'halftone' | 'scanline' | 'shade';
-  paths?: string[];
-  pathD?: string;
-  lines?: string[];
-  compoundD?: string;
-  detailCount: number;
-  /** The cut line around a cut-out subject; absent when cutout is off or found no edge. */
-  outlineD?: string;
-}
-
-export type CamRequestPayload =
-  | { type: 'TRACE_IMAGE'; payload: TraceImagePayload }
-  | {
-      type: 'HATCH_CONTOURS';
-      payload: {
-        contours: Pt[][];
-        options: { spacing?: number; angle?: number };
-      };
-    }
-  | {
-      type: 'PLAN_TOOLPATH';
-      payload: { doc: EtchDocument; opts?: Partial<GCodeOptions> };
-    }
-  | { type: 'FLOOD_FILL'; payload: { doc: EtchDocument; seed: Pt } }
-  | {
-      type: 'GENERATE_GCODE';
-      payload: { doc: EtchDocument; opts?: Partial<GCodeOptions> };
-    }
-  | {
-      type: 'PLAN_PROGRAM';
-      payload: {
-        doc: EtchDocument;
-        opts?: Partial<GCodeOptions>;
-        timeline: { travelSpeed: number; laserMode: boolean };
-      };
-    }
-  | {
-      type: 'FIT_ARCS';
-      payload: { points: Pt[]; tolerance?: number };
-    };
+export type { TraceResult, CamRequestPayload };
 
 /** The plan, the file and the animation, from one traversal of the document. */
 export interface ProgramResult {
@@ -266,98 +224,7 @@ class CamWorkerClient {
   private runOnMainThread<T>(req: CamRequestPayload): Promise<T> {
     // Main thread fallback (for Node, Vitest, or fallback)
     try {
-      switch (req.type) {
-        case 'TRACE_IMAGE': {
-          const { width, height, data, options, scaleX, scaleY } = req.payload;
-          const fakeImageData = {
-            width,
-            height,
-            data,
-            colorSpace: 'srgb' as PredefinedColorSpace,
-          } as ImageData;
-
-          const outlineD = options.cutout
-            ? traceCutoutOutline(fakeImageData, options, scaleX, scaleY).join(' ') || undefined
-            : undefined;
-
-          if (options.mode === 'vector') {
-            const paths = traceMarchingSquares(fakeImageData, options, scaleX, scaleY);
-            return Promise.resolve({
-              mode: 'vector',
-              paths,
-              detailCount: paths.length,
-              compoundD: paths.join(' '),
-              outlineD,
-            } as unknown as T);
-          } else if (options.mode === 'halftone') {
-            const { pathD, dotCount } = generateHalftoneCompoundPath(fakeImageData, options, scaleX, scaleY);
-            return Promise.resolve({
-              mode: 'halftone',
-              pathD,
-              detailCount: dotCount,
-              outlineD,
-            } as unknown as T);
-          } else if (options.mode === 'scanline') {
-            const lines = generateScanlinePaths(fakeImageData, options, scaleX, scaleY);
-            return Promise.resolve({
-              mode: 'scanline',
-              lines,
-              detailCount: lines.length,
-              compoundD: lines.join(' '),
-              outlineD,
-            } as unknown as T);
-          } else {
-            return Promise.resolve({
-              mode: 'shade',
-              detailCount: Math.max(1, Math.round(options.targetHeight / Math.max(0.05, options.shadePitch))),
-              outlineD,
-            } as unknown as T);
-          }
-        }
-        case 'HATCH_CONTOURS': {
-          const { contours, options } = req.payload;
-          const res = hatchContours(
-            contours,
-            options.angle ?? 0,
-            options.spacing ?? 1
-          );
-          return Promise.resolve(res as unknown as T);
-        }
-        case 'PLAN_TOOLPATH': {
-          const res = planToolpath(req.payload.doc, req.payload.opts);
-          return Promise.resolve(res as unknown as T);
-        }
-        case 'GENERATE_GCODE': {
-          const res = generateGCode(req.payload.doc, req.payload.opts);
-          return Promise.resolve(res as unknown as T);
-        }
-        case 'PLAN_PROGRAM': {
-          const { doc, opts, timeline } = req.payload;
-          const plan = planToolpath(doc, opts);
-          return Promise.resolve({
-            plan,
-            gcode: generateGCode(doc, opts, plan),
-            timeline: buildTimeline(plan.segments, {
-              ...timeline,
-              passOrder: opts?.passOrder,
-              // Derived here rather than asked of the caller: these have to
-              // match what the exporter used, and a second place to pass them
-              // is a second place to forget.
-              overscan: opts?.overscan,
-              stock: { width: doc.width, height: doc.height },
-              motion: opts?.motion,
-            }),
-          } as unknown as T);
-        }
-        case 'FIT_ARCS': {
-          const res = fitArcsToPolyline(req.payload.points, req.payload.tolerance);
-          return Promise.resolve(res as unknown as T);
-        }
-        case 'FLOOD_FILL':
-          return Promise.resolve(floodFillRegion(req.payload.doc, req.payload.seed) as unknown as T);
-        default:
-          return Promise.reject(new Error('Unknown request type'));
-      }
+      return Promise.resolve(executeCamRequest(req) as T);
     } catch (err) {
       return Promise.reject(err);
     }
@@ -425,10 +292,12 @@ class CamWorkerClient {
       spindle: readSpindleRange(),
       laser: readLaserSource(),
       laserKerfMm: readLaserKerf(),
-      // An empty rack means "use the stored one", which in a worker is the
-      // default rack — not the cutters this operator actually owns.
-      customCncTools: opts?.customCncTools?.length ? opts.customCncTools : readCncTools(),
       ...stripUndefined(opts),
+      // An empty rack means "use the stored one", which in a worker is the
+      // default rack — not the cutters this operator actually owns. Placed
+      // after stripUndefined(opts) so an explicit `customCncTools: []` cannot
+      // overwrite the stored rack.
+      customCncTools: opts?.customCncTools?.length ? opts.customCncTools : readCncTools(),
     };
   }
 

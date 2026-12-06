@@ -283,13 +283,26 @@ export async function textToOutlineD(el: EtchElement, targetPathEl?: EtchElement
   // font.getPath() gives the best typography (ligatures, shaping), but it runs
   // the font's GSUB tables and opentype.js throws or outputs NaNs on lookup formats
   // it does not implement. Fall back to laying the glyphs out ourselves.
+function hasNonFiniteCoords(commands: OTPathCommand[]): boolean {
+  for (const cmd of commands) {
+    if (!cmd) continue;
+    for (const key of ['x', 'y', 'x1', 'y1', 'x2', 'y2'] as const) {
+      const value = cmd[key];
+      if (typeof value === 'number' && !Number.isFinite(value)) return true;
+    }
+  }
+  return false;
+}
+
   if (!tracking) {
     try {
       const p = font.getPath(text, 0, baselineY, size);
-      p.commands = sanitizePathCommands(p.commands, 4);
-      const d = p.toPathData(4);
-      if (isPathDataValid(d)) {
-        return d;
+      if (!hasNonFiniteCoords(p.commands)) {
+        p.commands = sanitizePathCommands(p.commands, 4);
+        const d = p.toPathData(4);
+        if (isPathDataValid(d)) {
+          return d;
+        }
       }
     } catch {
       /* fall through to manual layout */

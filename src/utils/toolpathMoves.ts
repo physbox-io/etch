@@ -201,8 +201,15 @@ function planPassVisits(segments: GCodeSegment[], opts: PlanMoveOptions): PassVi
   };
   for (const sIdx of usable) {
     // A tool change opens a new group: everything before it belongs to the bit
-    // that is about to come out.
-    if (group.length > 0 && opts.toolChanges.has(sIdx)) flush();
+    // that is about to come out. Compare tool IDs directly rather than keying
+    // off opts.toolChanges so a dropped <2-point segment cannot merge two
+    // different tools into the same depth-sorted group.
+    if (
+      group.length > 0 &&
+      (opts.toolChanges.has(sIdx) || segments[sIdx].tool !== segments[group[group.length - 1]].tool)
+    ) {
+      flush();
+    }
     /*
      * A hole with nothing in it is cut whole, where it stands — see
      * `GCodeSegment.opening`. Interleaving is there to keep parts attached,
@@ -380,6 +387,7 @@ export function planMoves(segments: GCodeSegment[], opts: PlanMoveOptions): Plan
 
   const visits = planPassVisits(segments, opts);
 
+  let activeTool: number | null = null;
   for (let vIdx = 0; vIdx < visits.length; vIdx++) {
     const { sIdx, passes: passList } = visits[vIdx];
     let seg = segments[sIdx];
@@ -399,10 +407,18 @@ export function planMoves(segments: GCodeSegment[], opts: PlanMoveOptions): Plan
       passes: seg.depths.length,
     };
 
-    // Only on the visit that opens this tool's run of the program: under a
-    // per-level order the same segment is visited once per level, and pausing
-    // for the bit again on the second one would ask for a tool already fitted.
-    const change = passList[0] === 0 ? opts.toolChanges.get(sIdx) : undefined;
+    // Emit a tool change whenever the active bit changes (ignoring the very
+    // first usable segment, whose bit is already fitted before Start). Tracking
+    // activeTool directly handles per-level depth sorting where a shallower
+    // segment in the new tool's group runs before the segment index recorded in
+    // planToolChanges, as well as dropped <2-point segments.
+    let change: { from: number | null; tool: number } | undefined;
+    if (activeTool === null) {
+      activeTool = seg.tool;
+    } else if (seg.tool !== activeTool && (!opts.laserMode || opts.toolChanges.size > 0)) {
+      change = { from: activeTool, tool: seg.tool };
+      activeTool = seg.tool;
+    }
     if (change) {
       // Park before stopping: the operator is about to have the machine, and
       // may jog it to reach the collet.
@@ -637,10 +653,10 @@ export function planMoves(segments: GCodeSegment[], opts: PlanMoveOptions): Plan
               });
               engaged = null;
               parkedZ = hopZ;
-            } else if (!opts.laserMode && parkedZ > hopZ) {
+            } else if (!opts.laserMode && Math.abs(parkedZ - hopZ) > 1e-6) {
               moves.push({
                 ...common,
-                kind: 'travel',
+                kind: parkedZ < hopZ ? 'retract' : 'travel',
                 x1: cx, y1: cy, z1: parkedZ,
                 x2: cx, y2: cy, z2: hopZ,
                 feed: opts.travelSpeed,
@@ -926,13 +942,14 @@ export function planMoves(segments: GCodeSegment[], opts: PlanMoveOptions): Plan
             });
             engaged = null;
             parkedZ = hopZ;
-          } else if (!opts.laserMode && parkedZ > hopZ) {
-            // Already clear of the work and higher than this hop needs. Coming
-            // down now is a move the descent below would have made anyway, and
-            // it keeps the traverse honest about the height it happens at.
+          } else if (!opts.laserMode && Math.abs(parkedZ - hopZ) > 1e-6) {
+            // Already clear of the work, but parked at a different height than
+            // this hop needs (either higher, or lower from a prior 1 mm fill
+            // hop before leaving the fill). Move Z before the XY rapid so the
+            // cutter never rapids across clamps at 1 mm.
             moves.push({
               ...common,
-              kind: 'travel',
+              kind: parkedZ < hopZ ? 'retract' : 'travel',
               x1: cx, y1: cy, z1: parkedZ,
               x2: cx, y2: cy, z2: hopZ,
               feed: opts.travelSpeed,
@@ -976,12 +993,21 @@ export function planMoves(segments: GCodeSegment[], opts: PlanMoveOptions): Plan
 
       // The Z a tab's top sits at — fixed for the whole cut, not per pass.
       const tabTopZ = seg.tabHeight > 0 ? -Math.max(0, seg.zDepth - seg.tabHeight) : null;
-      const inTabAt = (along: number): boolean => {
+      const inTabAt = (along: number, includeRamp = false): boolean => {
         if (opts.laserMode || tabTopZ === null || seg.tabs.length === 0) return false;
         const local = geom.closed && geom.length > 0
           ? ((along % geom.length) + geom.length) % geom.length
           : along;
-        return seg.tabs.some((tab) => local >= tab.start - 1e-6 && local <= tab.end + 1e-6);
+        const pad = includeRamp ? TAB_EXIT_RAMP_MM : 0;
+        return seg.tabs.some((tab) => {
+          if (local >= tab.start - pad - 1e-6 && local <= tab.end + pad + 1e-6) return true;
+          if (includeRamp && geom.closed && geom.length > 0) {
+            const before = ((tab.start - local) % geom.length + geom.length) % geom.length;
+            const past = ((local - tab.end) % geom.length + geom.length) % geom.length;
+            if ((before > 0 && before <= pad + 1e-6) || (past > 0 && past <= pad + 1e-6)) return true;
+          }
+          return false;
+        });
       };
 
       if (lead && !opts.laserMode) {
@@ -1037,15 +1063,15 @@ export function planMoves(segments: GCodeSegment[], opts: PlanMoveOptions): Plan
         engaged = lz;
         cx = lx;
         cy = ly;
-      } else if (!opts.laserMode && !isLink && Math.abs(z - (engaged ?? 0)) > 1e-6) {
+      } else if (!opts.laserMode && !isLink && (engaged === null || Math.abs(z - engaged) > 1e-6)) {
         let from: number = engaged ?? 0;
 
         if (engaged === null) {
           const alreadyCut = passIdx > 0 ? seg.depths[passIdx - 1] : 0;
-          let approachTarget = passIdx > 0 ? alreadyCut : alreadyCut + APPROACH_CLEARANCE_MM;
-          // Never rapid-plunge into a holding tab that spans along = 0.
-          if (tabTopZ !== null && inTabAt(0)) {
-            approachTarget = Math.max(approachTarget, tabTopZ);
+          let approachTarget = alreadyCut + APPROACH_CLEARANCE_MM;
+          // Never rapid-plunge into a holding tab or its entry/exit ramp at along = 0.
+          if (tabTopZ !== null && inTabAt(0, true)) {
+            approachTarget = Math.max(approachTarget, tabTopZ + APPROACH_CLEARANCE_MM);
           }
           const approachZ = Math.min(parkedZ, approachTarget);
           if (parkedZ > approachZ) {
@@ -1137,7 +1163,7 @@ export function planMoves(segments: GCodeSegment[], opts: PlanMoveOptions): Plan
 
       let px = cx;
       let py = cy;
-      let pz: number = opts.laserMode ? 0 : z;
+      let pz: number = opts.laserMode ? 0 : (engaged ?? z);
       let alongPrev = startAlong;
 
       for (const s of withTabBreaks(cutSamples, seg, geom, tabTopZ, z, opts.laserMode)) {

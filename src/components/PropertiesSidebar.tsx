@@ -557,6 +557,7 @@ export const PropertiesSidebar: React.FC = () => {
     brushSettings,
     setBrushSettings,
     updateElement,
+    updateElements,
     centerSelected,
     combineSelected,
     papercutSelected,
@@ -596,6 +597,7 @@ export const PropertiesSidebar: React.FC = () => {
       brushSettings: s.brushSettings,
       setBrushSettings: s.setBrushSettings,
       updateElement: s.updateElement,
+      updateElements: s.updateElements,
       centerSelected: s.centerSelected,
       combineSelected: s.combineSelected,
       papercutSelected: s.papercutSelected,
@@ -684,8 +686,10 @@ export const PropertiesSidebar: React.FC = () => {
     transient = false,
   ) => {
     if (targets.length === 0) return;
-    for (const el of targets) updateElement(el.id, make(el), true);
-    if (!transient) commitHistory();
+    updateElements(
+      targets.map((el) => ({ id: el.id, updates: make(el) })),
+      transient,
+    );
   };
 
   /** The value every target shares, or null when they differ — shown as "Mixed". */
@@ -756,7 +760,10 @@ export const PropertiesSidebar: React.FC = () => {
   const toolShapeInfo = SHAPE_KINDS.find((k) => k.id === shapeSettings.kind) ?? null;
   const shapeKind: ShapeKind = (selectedElement?.shape ?? 'star') as ShapeKind;
   const shapeInfo = SHAPE_KINDS.find((k) => k.id === shapeKind) ?? null;
-  const shapeBox = selectedElement ? getLocalBBox(selectedElement) : null;
+  const shapeBox =
+    selectedElement && selectedElement.shape && selectedElement.outerRadius === undefined
+      ? getLocalBBox(selectedElement)
+      : null;
   const shapeRadius =
     selectedElement?.outerRadius ?? (shapeBox ? Math.max(shapeBox.width, shapeBox.height) / 2 : 20);
   // Laser is the default target — most Etch documents are cut on one, and the

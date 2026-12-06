@@ -28,6 +28,7 @@ import { ImageImportModal } from './components/ImageImportModal';
 import { WelcomeTourOverlay } from './components/WelcomeTourOverlay';
 import { parseEtchDeepLink, stripEtchDeepLinkSearch, START_TOUR_EVENT } from './utils/deepLink';
 import { prefetchClipArt } from './utils/clipArtLibrary';
+import { hasFreshOutline } from './utils/textVectorizer';
 import type { ToolMode } from './types/etch';
 import { Zap } from 'lucide-react';
 
@@ -61,13 +62,6 @@ export const App: React.FC = () => {
   useMCPBridge();
 
   const {
-    deleteElements,
-    selectedIds,
-    undo,
-    redo,
-    document,
-    setSelectedIds,
-    vectorizeText,
     isPropertiesOpen,
     setPropertiesOpen,
     isAiPanelOpen,
@@ -75,13 +69,6 @@ export const App: React.FC = () => {
     mcpActiveCount,
   } = useStore(
     useShallow((s) => ({
-      deleteElements: s.deleteElements,
-      selectedIds: s.selectedIds,
-      undo: s.undo,
-      redo: s.redo,
-      document: s.document,
-      setSelectedIds: s.setSelectedIds,
-      vectorizeText: s.vectorizeText,
       isPropertiesOpen: s.isPropertiesOpen,
       setPropertiesOpen: s.setPropertiesOpen,
       isAiPanelOpen: s.isAiPanelOpen,
@@ -142,18 +129,33 @@ export const App: React.FC = () => {
    * font conversion per keystroke.
    */
   useEffect(() => {
-    const stale = document.elements.some((el) => el.type === 'text');
-    if (!stale) return;
-    const t = setTimeout(() => {
-      vectorizeText().catch(() => {
-        /* surfaced via textVectorizeError in the sidebar */
-      });
-    }, 400);
-    return () => clearTimeout(t);
-  }, [document.elements, vectorizeText]);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleIfStale = (elements: ReturnType<typeof useStore.getState>['document']['elements']) => {
+      const stale = elements.some((el) => el.type === 'text' && !hasFreshOutline(el));
+      if (!stale) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        useStore.getState().vectorizeText().catch(() => {
+          /* surfaced via textVectorizeError in the sidebar */
+        });
+      }, 400);
+    };
+    scheduleIfStale(useStore.getState().document.elements);
+    const unsub = useStore.subscribe((state, prev) => {
+      if (state.document.elements !== prev.document.elements) {
+        scheduleIfStale(state.document.elements);
+      }
+    });
+    return () => {
+      unsub();
+      if (timer) clearTimeout(timer);
+    };
+  }, []);
 
   // Keyboard Shortcuts Handler
   useEffect(() => {
+    let nudged = false;
     const handleKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       // Ignore key events when typing inside text inputs, textareas, contentEditable, or when a modal dialog is open
@@ -166,47 +168,50 @@ export const App: React.FC = () => {
         return;
       }
 
+      const state = useStore.getState();
+      const { selectedIds, document } = state;
+
       if (e.key === 'Escape') {
-        useStore.getState().setToolMode('select');
+        state.setToolMode('select');
       } else if (e.key === 'Delete' || e.key === 'Backspace') {
         // The node editor binds these to deleting a single node of the
         // selected path, which it would be no use doing if the whole element
         // vanished with it.
-        if (useStore.getState().activeTool === 'node-edit') return;
+        if (state.activeTool === 'node-edit') return;
         if (selectedIds.length > 0) {
-          deleteElements(selectedIds);
+          state.deleteElements(selectedIds);
         }
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         // Shift+Z is redo on a Mac, and in most apps elsewhere too. Checking
         // only for Z made Cmd+Shift+Z undo the very thing it meant to put back.
         e.preventDefault();
-        if (e.shiftKey) redo();
-        else undo();
+        if (e.shiftKey) state.redo();
+        else state.undo();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
         e.preventDefault();
-        redo();
+        state.redo();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c') {
         e.preventDefault();
-        useStore.getState().copySelected();
+        state.copySelected();
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v') {
         e.preventDefault();
-        useStore.getState().pasteClipboard();
+        state.pasteClipboard();
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'd') {
         // The browser's Ctrl+D bookmarks the page. Taken only when there is
         // something to duplicate, so with nothing selected it still bookmarks.
         if (selectedIds.length === 0) return;
         e.preventDefault();
-        useStore.getState().duplicateSelected();
+        state.duplicateSelected();
       } else if (
         !e.ctrlKey &&
         !e.metaKey &&
         !e.altKey &&
         !e.shiftKey &&
         e.key.toLowerCase() === 'v' &&
-        (selectedIds.length === 0 || useStore.getState().activeTool !== 'select')
+        (selectedIds.length === 0 || state.activeTool !== 'select')
       ) {
         e.preventDefault();
-        useStore.getState().setToolMode('select');
+        state.setToolMode('select');
       } else if (
         !e.ctrlKey &&
         !e.metaKey &&
@@ -217,9 +222,7 @@ export const App: React.FC = () => {
         // Bare H/V only: Ctrl/Cmd+V is paste, and stealing it here would mean
         // the selection jumped to the middle instead of the clipboard landing.
         e.preventDefault();
-        useStore
-          .getState()
-          .centerSelected(e.key.toLowerCase() === 'h' ? 'horizontal' : 'vertical');
+        state.centerSelected(e.key.toLowerCase() === 'h' ? 'horizontal' : 'vertical');
       } else if (
         !e.ctrlKey &&
         !e.metaKey &&
@@ -228,7 +231,7 @@ export const App: React.FC = () => {
         TOOL_SHORTCUTS[e.key.toLowerCase()]
       ) {
         e.preventDefault();
-        useStore.getState().setToolMode(TOOL_SHORTCUTS[e.key.toLowerCase()]);
+        state.setToolMode(TOOL_SHORTCUTS[e.key.toLowerCase()]);
       } else if (NUDGE[e.key] && selectedIds.length > 0 && !e.ctrlKey && !e.metaKey) {
         /*
           Arrow keys nudge the selection.
@@ -247,13 +250,14 @@ export const App: React.FC = () => {
         const grid = document.snapToGrid ? Math.max(0.01, document.gridSize) : 1;
         const step = e.altKey ? grid / 10 : e.shiftKey ? grid * 10 : grid;
         const [dx, dy] = NUDGE[e.key];
-        useStore.getState().nudgeSelected(dx * step, dy * step);
+        nudged = true;
+        state.nudgeSelected(dx * step, dy * step);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         const hiddenLayers = new Set(
           document.layers.filter((l) => l.visible === false).map((l) => l.id),
         );
-        setSelectedIds(
+        state.setSelectedIds(
           document.elements
             .filter((el) => el.visible !== false && !hiddenLayers.has(el.layerId))
             .map((el) => el.id),
@@ -264,7 +268,10 @@ export const App: React.FC = () => {
     // A nudge is committed when the key comes up, so a press-and-hold across
     // the stock is one undo step rather than one per keyboard repeat.
     const handleKeyUp = (e: KeyboardEvent) => {
-      if (NUDGE[e.key]) useStore.getState().commitHistory();
+      if (NUDGE[e.key] && nudged) {
+        nudged = false;
+        useStore.getState().commitHistory();
+      }
     };
 
     window.addEventListener('keydown', handleKeyDown);
@@ -273,8 +280,7 @@ export const App: React.FC = () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
     };
-  }, [selectedIds, document.elements, document.layers, document.gridSize, document.snapToGrid,
-      deleteElements, undo, redo, setSelectedIds]);
+  }, []);
 
   return (
     /*

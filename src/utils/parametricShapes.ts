@@ -209,7 +209,6 @@ export function shapePathD(kind: ShapeKind, params: ShapeParams): string {
       for (let i = 0; i < count; i++) {
         const a0 = i * step - Math.PI / 2;
         const a1 = a0 + step;
-        const mid = (a0 + a1) / 2;
         const p0 = { x: inner * Math.cos(a0), y: inner * Math.sin(a0) };
         const p1 = { x: inner * Math.cos(a1), y: inner * Math.sin(a1) };
         /*
@@ -225,7 +224,6 @@ export function shapePathD(kind: ShapeKind, params: ShapeParams): string {
         const c2 = { x: bulge * Math.cos(a1 - step * 0.18), y: bulge * Math.sin(a1 - step * 0.18) };
         d += i === 0 ? `M ${n(p0.x)} ${n(p0.y)}` : '';
         d += ` C ${n(c1.x)} ${n(c1.y)} ${n(c2.x)} ${n(c2.y)} ${n(p1.x)} ${n(p1.y)}`;
-        void mid;
       }
       return `${d} Z`;
     }

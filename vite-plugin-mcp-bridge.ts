@@ -38,6 +38,18 @@ export function mcpBridgePlugin(): Plugin {
 
       server.httpServer?.on('upgrade', (req, socket, head) => {
         if (req.url?.split('?')[0] !== '/mcp') return;
+        const remote = req.socket.remoteAddress ?? '';
+        const isLoopback =
+          remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+        const origin = req.headers.origin;
+        const isLocalOrigin =
+          !origin ||
+          /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(origin);
+        if (!isLoopback || !isLocalOrigin) {
+          socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+          socket.destroy();
+          return;
+        }
         wss.handleUpgrade(req, socket as import('stream').Duplex, head, (ws) => {
           wss.emit('connection', ws, req);
         });

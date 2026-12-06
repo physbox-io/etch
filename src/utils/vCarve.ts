@@ -226,16 +226,23 @@ export function triangulatePoints(pts: Pt[]): Triangle[] {
  */
 export function densifyContour(contour: Pt[], maxSegmentLength: number = 0.5): Pt[] {
   if (contour.length < 2) return [...contour];
+  const stepMax = Number.isFinite(maxSegmentLength) ? Math.max(0.05, maxSegmentLength) : 0.5;
+  // Strip duplicate closing seam point so Bowyer-Watson never receives coincident vertices.
+  const n =
+    contour.length > 2 &&
+    Math.hypot(contour[0].x - contour[contour.length - 1].x, contour[0].y - contour[contour.length - 1].y) < 1e-6
+      ? contour.length - 1
+      : contour.length;
   const out: Pt[] = [];
 
-  for (let i = 0; i < contour.length; i++) {
+  for (let i = 0; i < n; i++) {
     const p1 = contour[i];
-    const p2 = contour[(i + 1) % contour.length];
+    const p2 = contour[(i + 1) % n];
     out.push(p1);
 
     const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-    if (dist > maxSegmentLength) {
-      const steps = Math.ceil(dist / maxSegmentLength);
+    if (dist > stepMax) {
+      const steps = Math.ceil(dist / stepMax);
       for (let s = 1; s < steps; s++) {
         const t = s / steps;
         out.push({
@@ -400,16 +407,32 @@ export function generateVCarveToolpaths(
   options: VCarveOptions
 ): VCarveRun[] {
   const { tipAngleDeg, maxDepth, resolution = 0.6 } = options;
-  if (contours.length === 0 || maxDepth <= 0) return [];
+  if (
+    contours.length === 0 ||
+    !Number.isFinite(maxDepth) ||
+    maxDepth <= 0 ||
+    !Number.isFinite(tipAngleDeg) ||
+    tipAngleDeg <= 0 ||
+    tipAngleDeg >= 180
+  ) {
+    return [];
+  }
 
+  const safeResolution = Number.isFinite(resolution) ? Math.max(0.05, resolution) : 0.6;
   const tanHalfAngle = Math.tan(((tipAngleDeg / 2) * Math.PI) / 180);
   const tipRadius = Math.max(0, (options.tipDiameterMm ?? 0) / 2);
 
-  // 1. Densify contours
-  const densifiedContours = contours.map((c) => densifyContour(c, resolution));
+  // 1. Densify contours & deduplicate coincident vertices
+  const densifiedContours = contours.map((c) => densifyContour(c, safeResolution));
+  const seenPts = new Set<string>();
   const allPts: Pt[] = [];
   for (const c of densifiedContours) {
-    allPts.push(...c);
+    for (const p of c) {
+      const key = `${Math.round(p.x * 1e5)},${Math.round(p.y * 1e5)}`;
+      if (seenPts.has(key)) continue;
+      seenPts.add(key);
+      allPts.push(p);
+    }
   }
 
   if (allPts.length < 3) return [];
@@ -526,6 +549,8 @@ function depthIntensity(
  * as deep as it is allowed to go and still does not reach the walls.
  */
 function reachRadius(options: VCarveOptions): number {
+  if (!Number.isFinite(options.tipAngleDeg) || options.tipAngleDeg <= 0 || options.tipAngleDeg >= 180) return 0;
+  if (!Number.isFinite(options.maxDepth) || options.maxDepth <= 0) return Math.max(0, (options.tipDiameterMm ?? 0) / 2);
   const tanHalfAngle = Math.tan(((options.tipAngleDeg / 2) * Math.PI) / 180);
   const tipRadius = Math.max(0, (options.tipDiameterMm ?? 0) / 2);
   return tipRadius + Math.max(0, options.maxDepth) * tanHalfAngle;

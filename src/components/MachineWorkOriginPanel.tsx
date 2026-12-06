@@ -206,8 +206,15 @@ export const MachineWorkOriginPanel: React.FC<{
   //
   // Read live rather than from this render's `status`: an unconditional M5
   // would stop a *spindle* if the panel unmounted mid-job.
+  const pendingAnswerRef = React.useRef<((action: AssistedProbeAction) => void) | null>(null);
+
   useEffect(
     () => () => {
+      if (pendingAnswerRef.current) {
+        const cancel = pendingAnswerRef.current;
+        pendingAnswerRef.current = null;
+        cancel('abort');
+      }
       if (webSerialManager.getStatus().guideSpot) void webSerialManager.guideSpotOff();
     },
     []
@@ -289,13 +296,13 @@ export const MachineWorkOriginPanel: React.FC<{
           mode: probeMode,
           onPointReady: (point) =>
             new Promise<AssistedProbeAction>((resolve) => {
-              setPendingPoint({
-                point,
-                answer: (action) => {
-                  setPendingPoint(null);
-                  resolve(action);
-                },
-              });
+              const answer = (action: AssistedProbeAction) => {
+                pendingAnswerRef.current = null;
+                setPendingPoint(null);
+                resolve(action);
+              };
+              pendingAnswerRef.current = answer;
+              setPendingPoint({ point, answer });
             }),
         }
       );

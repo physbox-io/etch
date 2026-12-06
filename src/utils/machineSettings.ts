@@ -27,6 +27,7 @@ export const SYNCED_MACHINE_PARAMETER_KEYS: readonly string[] = [
   'etch_laser_source',
   'etch_laser_kerf_mm',
   'etch_laser_kerf_by_machine',
+  'etch_motion_profile_by_machine',
 ];
 
 const LASER_KERF_BY_MACHINE_KEY = 'etch_laser_kerf_by_machine';

@@ -15,7 +15,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
   packages: read
 
 # A second push while the first is still running makes the first irrelevant:
@@ -60,10 +60,15 @@ jobs:
       - name: Test
         run: npm run test
 
+      - name: Build
+        run: npm run build:image
+
   # Hands the tested commit to Cloud Build. The trigger watches `deploy`.
   deploy:
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

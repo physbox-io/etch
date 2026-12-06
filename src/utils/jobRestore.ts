@@ -13,20 +13,36 @@ import type { RemoteJobChipProps } from '@physbox-io/ui';
 import { useStore } from '../store/useStore';
 import { webSerialManager } from './webSerialManager';
 
+let restoring: Promise<void> | null = null;
+
 export async function restoreInterruptedJob(): Promise<void> {
-  const found = await webSerialManager.restoreInterruptedJob();
-  // Make holds the Run From panel that offers it.
-  if (found) useStore.setState({ isGCodeModalOpen: true });
+  if (restoring) return restoring;
+  restoring = (async () => {
+    try {
+      const found = await webSerialManager.restoreInterruptedJob();
+      // Make holds the Run From panel that offers it.
+      if (found) useStore.setState({ isGCodeModalOpen: true });
+    } catch {
+      // Non-fatal: cloud checkpoint lookup can fail offline.
+    } finally {
+      restoring = null;
+    }
+  })();
+  return restoring;
 }
 
-/** Looks now, and again each time the tab is brought back. */
-export function watchForInterruptedJob(): void {
+/** Looks now, and again each time the tab is brought back. Returns a cleanup function. */
+export function watchForInterruptedJob(): () => void {
   void restoreInterruptedJob();
   const onBack = () => {
     if (document.visibilityState === 'visible') void restoreInterruptedJob();
   };
   document.addEventListener('visibilitychange', onBack);
   window.addEventListener('focus', onBack);
+  return () => {
+    document.removeEventListener('visibilitychange', onBack);
+    window.removeEventListener('focus', onBack);
+  };
 }
 
 /**

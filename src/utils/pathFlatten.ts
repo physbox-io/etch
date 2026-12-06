@@ -407,6 +407,10 @@ function emitArc(
   const sign = largeArc === sweep ? -1 : 1;
   const numerator = rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p;
   const denom = rx * rx * y1p * y1p + ry * ry * x1p * x1p;
+  if (denom <= 1e-24) {
+    out(p1.x, p1.y);
+    return;
+  }
   const coef = sign * Math.sqrt(Math.max(0, numerator / denom));
   const cxp = (coef * rx * y1p) / ry;
   const cyp = (-coef * ry * x1p) / rx;

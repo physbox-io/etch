@@ -237,13 +237,17 @@ export const ImageImportModal: React.FC = () => {
     closeImageImport();
   }, [closeImageImport]);
 
+  const fileLoadSeqRef = useRef(0);
+
   // Handle local file selection
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const seq = ++fileLoadSeqRef.current;
     const url = URL.createObjectURL(file);
     loadImageElement(url)
       .then((img) => {
+        if (seq !== fileLoadSeqRef.current) return;
         setLoadedImg(img);
         const ratio = (img.naturalWidth || img.width || 100) / (img.naturalHeight || img.height || 100);
         setAspectRatio(ratio);
@@ -251,7 +255,8 @@ export const ImageImportModal: React.FC = () => {
         const h = Math.round(w / ratio);
         setOptions((prev) => ({ ...prev, targetWidth: Math.round(w), targetHeight: Math.round(h) }));
       })
-      .catch((err) => console.error('Failed to load image:', err));
+      .catch((err) => console.error('Failed to load image:', err))
+      .finally(() => URL.revokeObjectURL(url));
   };
 
   /**
@@ -334,7 +339,7 @@ export const ImageImportModal: React.FC = () => {
   }, [loadedImg, options, targetLayerId]);
 
   const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogA11y(dialogRef, isImageImportOpen, closeImageImport);
+  useDialogA11y(dialogRef, isImageImportOpen, close);
 
   if (!isImageImportOpen) return null;
 

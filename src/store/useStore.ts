@@ -138,14 +138,52 @@ function cloneDoc(doc: EtchDocument): EtchDocument {
  * nothing. Stripped on load rather than migrated in place, so opening an old
  * document is enough to clean it.
  */
+/** Maximum undo snapshots retained per tab to prevent unbounded memory growth. */
+const MAX_HISTORY = 100;
+
+function pushHistory(
+  history: EtchDocument[],
+  historyIndex: number,
+  nextDoc: EtchDocument
+): { history: EtchDocument[]; historyIndex: number } {
+  const next = history.slice(0, historyIndex + 1);
+  next.push(nextDoc);
+  const capped = next.length > MAX_HISTORY ? next.slice(next.length - MAX_HISTORY) : next;
+  return { history: capped, historyIndex: capped.length - 1 };
+}
+
+function syncCurrentHistory(
+  state: { document: EtchDocument; history: EtchDocument[]; historyIndex: number },
+  nextDoc: EtchDocument
+): { document: EtchDocument; history: EtchDocument[] } {
+  const nextHistory =
+    state.history[state.historyIndex] === state.document
+      ? state.history.map((h, i) => (i === state.historyIndex ? nextDoc : h))
+      : state.history;
+  return { document: nextDoc, history: nextHistory };
+}
+
+function stripControlChars(s: string): string {
+  let out = '';
+  for (let i = 0; i < s.length; i++) {
+    out += s.charCodeAt(i) < 32 ? ' ' : s[i];
+  }
+  return out;
+}
+
 export function sanitizeDoc(doc: EtchDocument): EtchDocument {
   // Repair invalid core dimensions / grid size on untrusted JSON, MCP, or share links.
   const width = Number.isFinite(doc.width) && doc.width > 0 ? doc.width : 300;
   const height = Number.isFinite(doc.height) && doc.height > 0 ? doc.height : 200;
   const gridSize = Number.isFinite(doc.gridSize) && doc.gridSize > 0 ? doc.gridSize : 10;
+  const safeName = typeof doc.name === 'string' ? stripControlChars(doc.name) : doc.name;
 
-  let touched = width !== doc.width || height !== doc.height || gridSize !== doc.gridSize;
-  let nextDoc: EtchDocument = touched ? { ...doc, width, height, gridSize } : doc;
+  let touched =
+    width !== doc.width ||
+    height !== doc.height ||
+    gridSize !== doc.gridSize ||
+    safeName !== doc.name;
+  let nextDoc: EtchDocument = touched ? { ...doc, name: safeName, width, height, gridSize } : doc;
 
   // Carried tools arrive from files, the account and agents like any other
   // field, and decide the cutter compensation, so each is checked the way a
@@ -1365,26 +1403,19 @@ export const useStore = create<EtchStore>((set, get) => ({
     }),
 
   setHatchDefaults: ({ angle, spacing }) =>
-    set((state) => ({
-      document: {
+    set((state) =>
+      syncCurrentHistory(state, {
         ...state.document,
         ...(angle !== undefined ? { defaultHatchAngle: angle } : {}),
         ...(spacing !== undefined ? { defaultHatchSpacing: Math.max(0.02, spacing) } : {}),
-      },
-    })),
+      })
+    ),
 
   toggleSnapToGrid: () =>
-    set((state) => {
-      const nextDoc = { ...state.document, snapToGrid: !state.document.snapToGrid };
-      const nextHistory =
-        state.history[state.historyIndex] === state.document
-          ? state.history.map((h, i) => (i === state.historyIndex ? nextDoc : h))
-          : state.history;
-      return { document: nextDoc, history: nextHistory };
-    }),
+    set((state) => syncCurrentHistory(state, { ...state.document, snapToGrid: !state.document.snapToGrid })),
 
   setDocumentName: (name) =>
-    set((state) => ({ document: { ...state.document, name } })),
+    set((state) => syncCurrentHistory(state, { ...state.document, name })),
 
   /**
    * The document's note card — what the piece is, its size, the stock, what each
@@ -1395,7 +1426,7 @@ export const useStore = create<EtchStore>((set, get) => ({
    * take the label back with it.
    */
   setNotecard: (markdown) =>
-    set((state) => ({ document: { ...state.document, notecard: markdown } })),
+    set((state) => syncCurrentHistory(state, { ...state.document, notecard: markdown })),
 
   /**
    * Saves the job — every sheet of it — under one name.
@@ -1805,7 +1836,7 @@ export const useStore = create<EtchStore>((set, get) => ({
   // it lives on the document because it travels with it: a job authored for a
   // router should still be a router job when it is reopened.
   setMachineTarget: (machine) =>
-    set((state) => ({ document: { ...state.document, machine } })),
+    set((state) => syncCurrentHistory(state, { ...state.document, machine })),
 
   laserSource: readLaserSource(),
 
@@ -1818,7 +1849,7 @@ export const useStore = create<EtchStore>((set, get) => ({
    * pass are all derived from it, so changing it changes the toolpath.
    */
   setMaterial: (material) =>
-    set((state) => ({ document: { ...state.document, material } })),
+    set((state) => syncCurrentHistory(state, { ...state.document, material })),
 
   /**
    * How much material each tab keeps. Like the material, it changes the
@@ -1826,14 +1857,14 @@ export const useStore = create<EtchStore>((set, get) => ({
    * with the job.
    */
   setThickTabs: (thickTabs) =>
-    set((state) => ({ document: { ...state.document, thickTabs } })),
+    set((state) => syncCurrentHistory(state, { ...state.document, thickTabs })),
 
   /**
    * Clamps surface work to a depth the stock can take. Like the tabs, a setting
    * the job carries rather than an edit to the layers it applies to.
    */
   setShallowEtch: (shallowEtch) =>
-    set((state) => ({ document: { ...state.document, shallowEtch } })),
+    set((state) => syncCurrentHistory(state, { ...state.document, shallowEtch })),
 
   /**
    * Sets the stock thickness, and takes the cut layers down with it.
@@ -1876,13 +1907,11 @@ export const useStore = create<EtchStore>((set, get) => ({
       set({ document: newDoc });
       return;
     }
-    const newHistory = history.slice(0, historyIndex + 1);
-    newHistory.push(newDoc);
-    set({ document: newDoc, history: newHistory, historyIndex: newHistory.length - 1 });
+    set({ document: newDoc, ...pushHistory(history, historyIndex, newDoc) });
   },
 
   setDocumentOrigin: (origin) =>
-    set((state) => ({ document: { ...state.document, origin } })),
+    set((state) => syncCurrentHistory(state, { ...state.document, origin })),
 
   addElement: (el) => {
     const { document, history, historyIndex } = get();
@@ -1897,13 +1926,10 @@ export const useStore = create<EtchStore>((set, get) => ({
       ...document,
       elements: [...document.elements, el],
     };
-    const newHistory = history.slice(0, historyIndex + 1);
-    newHistory.push(newDoc);
 
     set({
       document: newDoc,
-      history: newHistory,
-      historyIndex: newHistory.length - 1,
+      ...pushHistory(history, historyIndex, newDoc),
       selectedIds: [el.id],
     });
   },
@@ -2326,9 +2352,7 @@ export const useStore = create<EtchStore>((set, get) => ({
   commitHistory: () => {
     const { document, history, historyIndex } = get();
     if (history[historyIndex] === document) return;
-    const newHistory = history.slice(0, historyIndex + 1);
-    newHistory.push(document);
-    set({ history: newHistory, historyIndex: newHistory.length - 1 });
+    set(pushHistory(history, historyIndex, document));
   },
 
   deleteElements: (ids) => {
@@ -3597,7 +3621,7 @@ function activeLayerAfterStep(from: EtchDocument, to: EtchDocument, activeLayerI
 }
 
 // Exposed for the dev MCP bridge and for browser-driven testing.
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && (import.meta.env.DEV || import.meta.env.MODE === 'test')) {
   (window as unknown as Record<string, unknown>).__ETCH_STORE__ = useStore;
 }
 

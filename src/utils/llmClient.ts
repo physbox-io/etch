@@ -128,10 +128,10 @@ async function callGemini(system: string, user: string, model: string): Promise<
   const key = readGeminiKey();
   if (!key) throw new LLMError('Add your Google Gemini API key below to use this model.');
 
-  const path = `/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
+  const path = `/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const init: RequestInit = {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
     body: JSON.stringify({
       contents: [{ role: 'user', parts: [{ text: `${system}\n\nUser request: ${user}` }] }],
       generationConfig: { maxOutputTokens: readMaxTokens() },
@@ -197,10 +197,11 @@ export async function listClaudeModels(): Promise<{ id: string; name: string }[]
 export async function listGeminiModels(): Promise<{ id: string; name: string }[]> {
   const key = readGeminiKey();
   if (!key) return [];
-  const path = `/v1beta/models?key=${encodeURIComponent(key)}`;
+  const path = `/v1beta/models`;
+  const init: RequestInit = { headers: { 'x-goog-api-key': key } };
   try {
-    let res = await fetch(`/api/gemini${path}`);
-    if (res.status === 404) res = await fetch(`https://generativelanguage.googleapis.com${path}`);
+    let res = await fetch(`/api/gemini${path}`, init);
+    if (res.status === 404) res = await fetch(`https://generativelanguage.googleapis.com${path}`, init);
     if (!res.ok) return [];
     const json = await res.json();
     return (json.models || [])

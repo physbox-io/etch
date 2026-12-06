@@ -69,6 +69,8 @@ export async function gzip(text: string): Promise<Uint8Array> {
   return out;
 }
 
+const MAX_GUNZIP_BYTES = 10 * 1024 * 1024; // 10 MB decompressed ceiling against gzip bombs
+
 export async function gunzip(bytes: Uint8Array): Promise<string> {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('This browser cannot decompress the artwork it was sent.');
@@ -80,10 +82,16 @@ export async function gunzip(bytes: Uint8Array): Promise<string> {
 
   const reader = gz.readable.getReader();
   const decoder = new TextDecoder();
+  let totalBytes = 0;
   let out = '';
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    totalBytes += value.byteLength;
+    if (totalBytes > MAX_GUNZIP_BYTES) {
+      reader.cancel().catch(ignore);
+      throw new Error('Decompressed payload exceeds the 10 MB safety limit.');
+    }
     out += decoder.decode(value, { stream: true });
   }
   return out + decoder.decode();

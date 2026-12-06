@@ -669,7 +669,9 @@ export async function handleMCPCommand(cmd: string, msg: MCPMessage): Promise<MC
     case 'etch_add_element':
     case 'ADD_ELEMENT': {
       const el = msg.element;
-      if (!el) return { ok: false, error: 'element descriptor required' };
+      if (!el || typeof el !== 'object' || Array.isArray(el)) {
+        return { ok: false, error: 'element descriptor required' };
+      }
 
       // A symbol named by id but sent without path data machines as
       // nothing, which looks exactly like an add that worked. Fill it in
@@ -1737,10 +1739,13 @@ export function useMCPBridge() {
     function connect() {
       if (dead) return;
       const params = new URLSearchParams(location.search);
-      const wsPort = params.get('mcpPort') || '3142';
-      ws = new WebSocket(`ws://localhost:${wsPort}`);
+      const rawPort = params.get('mcpPort');
+      const parsedPort = rawPort && /^\d+$/.test(rawPort) ? Number(rawPort) : 3142;
+      const wsPort = parsedPort >= 1024 && parsedPort <= 65535 ? parsedPort : 3142;
+      const socket = new WebSocket(`ws://localhost:${wsPort}`);
+      ws = socket;
 
-      ws.onopen = () => {
+      socket.onopen = () => {
         /*
          * The handshake also offers this tab's session, as a fallback
          * credential for the MCP server's cloud tools — the ones that read the
@@ -1752,17 +1757,16 @@ export function useMCPBridge() {
          * config file, because this socket has no origin check. It is localhost
          * only, and the server binds loopback.
          */
-        ws?.send(JSON.stringify({
+        socket.send(JSON.stringify({
           event: 'HELLO',
           app: 'etch',
           port: location.port,
           token: getStoredAuthToken() ?? undefined,
           ...tabIdentity(),
         }));
-        console.log('[Physbox Etch] MCP Bridge WebSocket connected');
       };
 
-      ws.onmessage = async (event) => {
+      socket.onmessage = async (event) => {
         let msg: MCPMessage;
         try {
           msg = JSON.parse(event.data);
@@ -1783,20 +1787,20 @@ export function useMCPBridge() {
         // so a long command (a toolpath plan, an image trace) is not reported
         // as timed out while it runs, and a tab that has died still is.
         const working = setInterval(() => {
-          if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ event: 'WORKING', cmd, id }));
+          if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ event: 'WORKING', cmd, id }));
         }, 2000);
 
         // The hub keys pending requests off `id` and reads the payload out of
         // `data`, so the reply has to be wrapped rather than spread flat.
         try {
           const data = await handleMCPCommand(cmd, msg);
-          if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ event: 'RESULT', cmd, id, data }));
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ event: 'RESULT', cmd, id, data }));
           }
         } catch (err) {
           console.error('[MCP Bridge] Command error:', err);
-          if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ event: 'ERROR', cmd, id, error: String(err) }));
+          if (socket.readyState === WebSocket.OPEN) {
+            socket.send(JSON.stringify({ event: 'ERROR', cmd, id, error: String(err) }));
           }
         } finally {
           clearInterval(working);
@@ -1804,14 +1808,14 @@ export function useMCPBridge() {
         }
       };
 
-      ws.onclose = () => {
-        if (!dead) {
+      socket.onclose = () => {
+        if (!dead && ws === socket) {
           retryTimer = setTimeout(connect, 2000);
         }
       };
 
-      ws.onerror = () => {
-        ws?.close();
+      socket.onerror = () => {
+        socket.close();
       };
     }
 

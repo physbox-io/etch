@@ -66,7 +66,6 @@ const GithubIcon: React.FC<{ className?: string }> = ({ className = 'w-4 h-4' })
 export const TopNavbar: React.FC = () => {
   const [darkMode, toggleDarkMode] = useSuiteDarkMode('etch_dark_mode');
   const {
-    document,
     setDocument,
     openJob,
     isAiPanelOpen,
@@ -88,7 +87,6 @@ export const TopNavbar: React.FC = () => {
     setPropertiesOpen,
   } = useStore(
     useShallow((s) => ({
-      document: s.document,
       setDocument: s.setDocument,
       openJob: s.openJob,
       isAiPanelOpen: s.isAiPanelOpen,
@@ -162,7 +160,7 @@ export const TopNavbar: React.FC = () => {
   };
 
   const handleSaveAs = () => {
-    setPresetNameInput(isUserPreset ? userPresetName : document.name || '');
+    setPresetNameInput(isUserPreset ? userPresetName : useStore.getState().document.name || '');
     setIsSaveModalOpen(true);
   };
 
@@ -302,7 +300,7 @@ export const TopNavbar: React.FC = () => {
   /** The OS share sheet, where there is one — the route to a message or a post. */
   const shareToSystem = async (link: ShareLink) => {
     try {
-      await navigator.share({ title: document.name || 'Etch design', url: link.url });
+      await navigator.share({ title: useStore.getState().document.name || 'Etch design', url: link.url });
     } catch {
       // Cancelled, or refused for a URL this long. The copy is already made.
     }
@@ -329,30 +327,39 @@ export const TopNavbar: React.FC = () => {
     e.target.value = '';
   };
 
+  const saveHandlersRef = useRef({ handleSave, handleSaveAs, openDocumentBrowser, userPresetNames });
+  React.useEffect(() => {
+    saveHandlersRef.current = { handleSave, handleSaveAs, openDocumentBrowser, userPresetNames };
+  });
+
   // Ctrl/Cmd+S saves, Ctrl/Cmd+Shift+S saves as. Ctrl/Cmd+O opens the document
   // browser, rather than the browser's own "Open file", which would load a file
   // as a page and leave the app.
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (window.document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        if (e.shiftKey) handleSaveAs();
-        else handleSave();
+        if (e.shiftKey) saveHandlersRef.current.handleSaveAs();
+        else saveHandlersRef.current.handleSave();
       } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'o') {
         e.preventDefault();
-        openDocumentBrowser(firstBrowserTab(userPresetNames.length > 0));
+        saveHandlersRef.current.openDocumentBrowser(
+          firstBrowserTab(saveHandlersRef.current.userPresetNames.length > 0),
+        );
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  });
+  }, []);
 
   const handleExportSvg = () => {
-    const svgStr = exportToSVGString(document);
+    const doc = useStore.getState().document;
+    const svgStr = exportToSVGString(doc);
     const blob = new Blob([svgStr], { type: 'image/svg+xml' });
     // Imported documents are not guaranteed to carry a name, and exporting one
     // used to throw rather than fall back.
-    downloadBlob(blob, `${(document.name || 'etch_design').toLowerCase().replace(/\s+/g, '_')}.svg`);
+    downloadBlob(blob, `${(doc.name || 'etch_design').toLowerCase().replace(/\s+/g, '_')}.svg`);
   };
 
   /**
@@ -532,8 +539,9 @@ export const TopNavbar: React.FC = () => {
   };
 
   const handleExportDxf = () => {
-    const { text, notes, count } = exportToDXFString(document);
-    downloadBlob(new Blob([text], { type: 'application/dxf' }), dxfFilename(document));
+    const doc = useStore.getState().document;
+    const { text, notes, count } = exportToDXFString(doc);
+    downloadBlob(new Blob([text], { type: 'application/dxf' }), dxfFilename(doc));
     if (notes.length) {
       setImportReport({
         headline: `Exported ${count} shape${count === 1 ? '' : 's'} to DXF`,
@@ -630,9 +638,6 @@ export const TopNavbar: React.FC = () => {
     readShareLink()
       .then((shared) => {
         if (!shared) return;
-        const { document: open, tabs } = useStore.getState();
-        void open;
-        void tabs;
         openSharedJob(shared);
       })
       .catch((err) => {

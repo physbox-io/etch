@@ -325,6 +325,9 @@ export function importSVG(svgContent: string, opts: { layerIdPrefix?: string } =
     return undefined;
   };
 
+  let visitedNodes = 0;
+  const MAX_VISITED_NODES = 20_000;
+
   const walk = (
     node: Element,
     parentMatrix: Matrix,
@@ -332,6 +335,10 @@ export function importSVG(svgContent: string, opts: { layerIdPrefix?: string } =
     depth: number,
     label?: string
   ) => {
+    if (++visitedNodes > MAX_VISITED_NODES) {
+      warn(`Stopped after ${MAX_VISITED_NODES} SVG nodes (possible exponential <use> expansion).`);
+      return;
+    }
     if (depth > 64) {
       warn('Stopped at 64 levels of nesting (possible cyclic <use>).');
       return;

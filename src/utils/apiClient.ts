@@ -202,8 +202,15 @@ async function request<T>(endpoint: string, options: RequestInit = {}): Promise<
     headers['Authorization'] = `Bearer ${token}`;
   }
 
+  const signal =
+    options.signal ??
+    (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(15_000)
+      : undefined);
+
   const response = await fetch(`${baseUrl}${endpoint}`, {
     ...options,
+    ...(signal ? { signal } : {}),
     headers,
   });
 
@@ -243,9 +250,13 @@ export async function loginWithGoogle(credential: string): Promise<{ token: stri
 }
 
 export async function fetchCurrentUser(): Promise<PhysBoxUser | null> {
-  if (!getStoredAuthToken()) return null;
+  const sentToken = getStoredAuthToken();
+  if (!sentToken) return null;
   try {
     const res = await request<{ user: PhysBoxUser; token?: string }>('/api/auth/me');
+    // If the user signed out (or switched accounts) while /api/auth/me was in flight,
+    // do not write the stale/rolled token back into storage.
+    if (getStoredAuthToken() !== sentToken) return null;
     if (res.user) {
       /*
        * The server rolls a session forward when it is more than halfway
@@ -255,13 +266,19 @@ export async function fetchCurrentUser(): Promise<PhysBoxUser | null> {
        * — which, for a free feature nobody asked to have an account for, reads
        * as having been deactivated.
        */
-      setStoredAuth(res.token || getStoredAuthToken()!, res.user);
+      setStoredAuth(res.token || sentToken, res.user);
       return res.user;
     }
     return null;
   } catch (err) {
     // Only a refusal ends the session; offline or a 5xx keeps it.
-    if (err instanceof PhysBoxApiError && (err.status === 401 || err.status === 403)) clearStoredAuth();
+    if (
+      err instanceof PhysBoxApiError &&
+      (err.status === 401 || err.status === 403) &&
+      getStoredAuthToken() === sentToken
+    ) {
+      clearStoredAuth();
+    }
     return null;
   }
 }

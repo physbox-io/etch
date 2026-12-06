@@ -106,10 +106,19 @@ async function runCurrentDocument(args: Record<string, unknown>): Promise<{ summ
   const doc = current.document;
   if (!doc) throw new Error('There is no document open to cut.');
 
-  let gcode = generateGCode(doc, {
-    customCncTools: current.cncTools,
-    ...((args.options as object) ?? {}),
-  } as Parameters<typeof generateGCode>[1]);
+  // Allowlist safe planning options from MCP payloads so untrusted callers
+  // cannot override customCncTools, laserMode, spindleSpeedMax, or travelSpeed.
+  const rawOpts = (args.options && typeof args.options === 'object' ? args.options : {}) as Record<string, unknown>;
+  const safeOptions: Parameters<typeof generateGCode>[1] = {
+    customCncTools: current.cncTools as NonNullable<Parameters<typeof generateGCode>[1]>['customCncTools'],
+    ...(typeof rawOpts.travelOptimization === 'number' && Number.isFinite(rawOpts.travelOptimization)
+      ? { travelOptimization: rawOpts.travelOptimization }
+      : {}),
+    ...(typeof rawOpts.arcFitting === 'boolean' ? { arcFitting: rawOpts.arcFitting } : {}),
+    ...(typeof rawOpts.removeOverlaps === 'boolean' ? { removeOverlaps: rawOpts.removeOverlaps } : {}),
+    ...(rawOpts.passOrder === 'per-level' || rawOpts.passOrder === 'per-path' ? { passOrder: rawOpts.passOrder } : {}),
+  };
+  let gcode = generateGCode(doc, safeOptions);
 
   if (!gcode || !gcode.trim()) {
     throw new Error(
@@ -366,19 +375,24 @@ export function createEtchMachineHandlers(): Record<
       }
       if (!bounds) throw new Error('There is nothing to probe: pass bounds, or open a document.');
 
-      const grid = await webSerialManager.probeGrid(
-        bounds,
-        num(args, 'cols', 3),
-        num(args, 'rows', 3)
-      );
+      const cols = Math.max(2, Math.min(25, Math.round(num(args, 'cols', 3))));
+      const rows = Math.max(2, Math.min(25, Math.round(num(args, 'rows', 3))));
+      const grid = await webSerialManager.probeGrid(bounds, cols, rows);
       current.bedProbeGrid = grid;
       current.setBedProbeGrid?.(grid);
-      const zs = grid.points.flat().map((p: { z: number }) => p.z);
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (const row of grid.points) {
+        for (const p of row) {
+          if (p.z < minZ) minZ = p.z;
+          if (p.z > maxZ) maxZ = p.z;
+        }
+      }
       return {
         ok: true,
         cols: grid.gridX,
         rows: grid.gridY,
-        spanMm: Math.max(...zs) - Math.min(...zs),
+        spanMm: Number.isFinite(minZ) && Number.isFinite(maxZ) ? maxZ - minZ : 0,
         missed: grid.missed,
         referencedTo: grid.referencedTo,
       };

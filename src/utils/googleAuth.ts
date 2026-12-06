@@ -89,18 +89,26 @@ export function loadGoogleIdentity(): Promise<void> {
     const script = existing ?? document.createElement('script');
 
     const settle = () => {
-      if (window.google?.accounts?.id) resolve();
-      else reject(new Error('Google sign-in loaded but did not initialise.'));
+      if (window.google?.accounts?.id) {
+        resolve();
+      } else {
+        scriptPromise = null;
+        reject(new Error('Google sign-in loaded but did not initialise.'));
+      }
     };
 
-    script.addEventListener('load', settle);
-    script.addEventListener('error', () => {
-      // Let a later attempt retry rather than caching the failure forever —
-      // this is usually a blocked script or a dropped connection, not a
-      // permanent condition.
-      scriptPromise = null;
-      reject(new Error('Could not reach Google sign-in. Check your connection or any script blocker.'));
-    });
+    script.addEventListener('load', settle, { once: true });
+    script.addEventListener(
+      'error',
+      () => {
+        // Let a later attempt retry rather than caching the failure forever —
+        // this is usually a blocked script or a dropped connection, not a
+        // permanent condition.
+        scriptPromise = null;
+        reject(new Error('Could not reach Google sign-in. Check your connection or any script blocker.'));
+      },
+      { once: true }
+    );
 
     if (!existing) {
       script.src = GSI_SRC;

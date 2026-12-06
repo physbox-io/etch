@@ -372,6 +372,10 @@ export class WebSerialManager extends GrblMachine<EtchMachineState> {
 
   /** Whether a multi-point bed surface probe walk is currently active on the machine. */
   private probingGrid = false;
+  /** Monotonic sequence incremented on each connect/disconnect to cancel stale background polls. */
+  private connectionSeq = 0;
+  /** Synchronous lock preventing concurrent runProgram/runFrom calls across async gaps. */
+  private startingJob = false;
 
   constructor() {
     super({ endpoints: { machineSocketUrl, submitMachineJob } });
@@ -486,7 +490,10 @@ export class WebSerialManager extends GrblMachine<EtchMachineState> {
     // flag described the last one, and `runProgram` acts on it unconditionally.
     const laserModeOwed = this.guideSpotRestoreLaserMode || readLaserModeBorrowed();
     this.guideSpotRestoreLaserMode = false;
-    void this.readMachineSettings().then(() => this.repayBorrowedLaserMode(laserModeOwed));
+    const seq = ++this.connectionSeq;
+    void this.readMachineSettings(3, 4000, seq).then(() => {
+      if (this.connectionSeq === seq) return this.repayBorrowedLaserMode(laserModeOwed);
+    });
   }
 
   /**
@@ -504,14 +511,14 @@ export class WebSerialManager extends GrblMachine<EtchMachineState> {
    * left for the laser it belongs to. A laser that already reads `$32=1` was put
    * right by something else, and the breadcrumb is simply cleared.
    */
-  private repayBorrowedLaserMode(owed: boolean): void {
-    if (!owed || !this.state.connected || this.jobMachine !== 'laser') return;
+  private async repayBorrowedLaserMode(owed: boolean): Promise<void> {
+    if (!owed || !this.state.connected || this.isRunning() || this.jobMachine !== 'laser') return;
     const mode = this.getGrblSetting(32);
     // No `$$` answer, or a build with no laser mode: nothing to put back yet.
     if (mode === undefined) return;
     if (mode === 0) {
       this.guideSpotRestoreLaserMode = true;
-      this.restoreLaserMode();
+      await this.restoreLaserMode();
     } else {
       writeLaserModeBorrowed(false);
     }
@@ -591,11 +598,18 @@ export class WebSerialManager extends GrblMachine<EtchMachineState> {
    * invented acceleration and capping feeds at a constant, on a machine that
    * was connected and answering everything else.
    */
-  private async readMachineSettings(attempts = 3, timeoutMs = 4000): Promise<MotionProfile> {
+  private async readMachineSettings(
+    attempts = 3,
+    timeoutMs = 4000,
+    seq = this.connectionSeq
+  ): Promise<MotionProfile> {
     for (let attempt = 0; attempt < attempts; attempt++) {
-      if (!this.state.connected) return this.state.motion;
+      if (!this.state.connected || this.connectionSeq !== seq || this.isRunning()) {
+        return this.state.motion;
+      }
 
       await this.sendCommandAndWait('$$', timeoutMs);
+      if (!this.state.connected || this.connectionSeq !== seq) return this.state.motion;
 
       if (this.getGrblSettings().size === 0) {
         // A board still booting answers nothing at all. Give it time to reach
@@ -640,6 +654,7 @@ export class WebSerialManager extends GrblMachine<EtchMachineState> {
   }
 
   public async disconnect(): Promise<void> {
+    this.connectionSeq++;
     // Ordered before the port is torn down so the M5 actually reaches the
     // controller: a guide spot lit when the browser lets go of the port would
     // otherwise stay lit, with nothing left able to command it out.
@@ -686,15 +701,20 @@ export class WebSerialManager extends GrblMachine<EtchMachineState> {
    */
   private async sendCommandAndWait(cmd: string, timeoutMs = 30000): Promise<void> {
     if (!this.state.connected) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     try {
       await Promise.race([
         this.sendLine(cmd.replace(/\n+$/, '')).then(() => this.drain()),
-        new Promise<void>(resolve => setTimeout(resolve, timeoutMs)),
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, timeoutMs);
+        }),
       ]);
     } catch {
       // A refused line is already reported through `lastError` by the queue.
       // Probing decides what to do about it by reading the result, not by
       // catching here.
+    } finally {
+      if (timer !== null) clearTimeout(timer);
     }
   }
 
@@ -853,7 +873,7 @@ export class WebSerialManager extends GrblMachine<EtchMachineState> {
     // `$32=0` still cuts, but it burns through every rapid on the way, so
     // leaving it off would be a far worse bug than the one it was turned off to
     // fix.
-    this.restoreLaserMode();
+    await this.restoreLaserMode();
   }
 
   /**
@@ -864,7 +884,7 @@ export class WebSerialManager extends GrblMachine<EtchMachineState> {
    * would otherwise hold up switching the beam off, which is the one thing that
    * must not be made to wait on anything.
    */
-  private async awaitJiggleStopped(maxWaitMs = 1500): Promise<void> {
+  private async awaitJiggleStopped(maxWaitMs = 2500): Promise<void> {
     const deadline = Date.now() + maxWaitMs;
     while (this.guideJiggleRunning && Date.now() < deadline) {
       await new Promise(r => setTimeout(r, 30));
@@ -880,12 +900,20 @@ export class WebSerialManager extends GrblMachine<EtchMachineState> {
    * mode, and where restoring it *late* would mean a job streaming with the
    * beam burning through its rapids.
    */
-  private restoreLaserMode(): void {
+  private async restoreLaserMode(): Promise<void> {
     if (!this.guideSpotRestoreLaserMode) return;
-    this.guideSpotRestoreLaserMode = false;
-    this.grblSettings.set(32, 1);
-    writeLaserModeBorrowed(false);
-    void this.sendCommand('$32=1');
+    if (!this.state.connected) return;
+    try {
+      await this.sendLine('$32=1');
+      await this.drain();
+      this.guideSpotRestoreLaserMode = false;
+      this.grblSettings.set(32, 1);
+      writeLaserModeBorrowed(false);
+    } catch (err) {
+      this.updateState({
+        lastError: err instanceof Error ? err.message : 'Failed to restore laser mode ($32=1).',
+      });
+    }
   }
 
   /** Full-scale S for this controller — `$30`, or the usual 1000 if unasked. */
@@ -1179,51 +1207,64 @@ export class WebSerialManager extends GrblMachine<EtchMachineState> {
     opts: { machine?: MachineKind; job?: JobContext; auxiliary?: boolean } = {}
   ): Promise<{ started: boolean; message: string }> {
     if (!this.state.connected) return { started: false, message: 'Connect to a machine first.' };
-    if (this.isRunning()) return { started: false, message: 'A job is already running.' };
+    if (this.startingJob || this.isRunning()) return { started: false, message: 'A job is already running.' };
     if (this.state.status === 'ALARM') {
       return {
         started: false,
         message: 'The machine is in alarm. Home it, or unlock, before running a job.',
       };
     }
-    // Auto-handle a lit/jiggling guide spot instead of refusing and making the
-    // operator click Run twice.
-    await this.ensureGuideSpotClearedBeforeStream();
+    this.startingJob = true;
+    try {
+      // Auto-handle a lit/jiggling guide spot instead of refusing and making the
+      // operator click Run twice.
+      await this.ensureGuideSpotClearedBeforeStream();
+      if (!this.state.connected) return { started: false, message: 'Connect to a machine first.' };
+      if (this.isRunning()) return { started: false, message: 'A job is already running.' };
+      if ((this.state.status as string) === 'ALARM') {
+        return {
+          started: false,
+          message: 'The machine is in alarm. Home it, or unlock, before running a job.',
+        };
+      }
 
-    // Kept for the tool-change prompt: a T-number alone tells the operator
-    // nothing about which bit to reach for, and only the document knows what T3
-    // is. Laser jobs never raise one — that machine has no tools to change.
-    this.jobMachine = opts.machine ?? 'laser';
-    if (!opts.auxiliary) this.lastProgramMachine = this.jobMachine;
-    // Recorded before the first line goes out, so the very first telemetry frame
-    // already says what this run is — that frame is what opens the archived run.
-    this.jobContext = opts.job ?? {};
-    if (!opts.auxiliary) this.lastJobName = this.jobContext.name;
+      // Kept for the tool-change prompt: a T-number alone tells the operator
+      // nothing about which bit to reach for, and only the document knows what T3
+      // is. Laser jobs never raise one — that machine has no tools to change.
+      this.jobMachine = opts.machine ?? 'laser';
+      if (!opts.auxiliary) this.lastProgramMachine = this.jobMachine;
+      // Recorded before the first line goes out, so the very first telemetry frame
+      // already says what this run is — that frame is what opens the archived run.
+      this.jobContext = opts.job ?? {};
+      if (!opts.auxiliary) this.lastJobName = this.jobContext.name;
 
-    const lines = scanJobProgram(gcode).lines;
-    if (lines.length === 0) {
-      return { started: false, message: 'That program has no machine commands in it.' };
-    }
-    // Every refusal the start would make, asked here so the Run button can say
-    // why — `startJob` refuses all of them anyway, but out of sight, after this
-    // has already reported the job running.
-    const refused = this.startBlockedReason(lines);
-    if (refused) {
-      this.updateState({ lastError: refused });
-      return { started: false, message: refused };
-    }
+      const lines = scanJobProgram(gcode).lines;
+      if (lines.length === 0) {
+        return { started: false, message: 'That program has no machine commands in it.' };
+      }
+      // Every refusal the start would make, asked here so the Run button can say
+      // why — `startJob` refuses all of them anyway, but out of sight, after this
+      // has already reported the job running.
+      const refused = this.startBlockedReason(lines);
+      if (refused) {
+        this.updateState({ lastError: refused });
+        return { started: false, message: refused };
+      }
 
-    // The job runs for as long as the program does, so this is not awaited —
-    // but a refusal from inside it still has to reach the operator.
-    // An air cut is a check, not the job: it must not replace the program a
-    // stopped job would be run from, or clear the offer to do so.
-    const start = opts.auxiliary ? this.startAuxiliaryJob(gcode) : this.startJob(gcode);
-    start.catch((err) => {
-      this.updateState({
-        lastError: err instanceof Error ? err.message : 'The job could not be started.',
+      // The job runs for as long as the program does, so this is not awaited —
+      // but a refusal from inside it still has to reach the operator.
+      // An air cut is a check, not the job: it must not replace the program a
+      // stopped job would be run from, or clear the offer to do so.
+      const start = opts.auxiliary ? this.startAuxiliaryJob(gcode) : this.startJob(gcode);
+      start.catch((err) => {
+        this.updateState({
+          lastError: err instanceof Error ? err.message : 'The job could not be started.',
+        });
       });
-    });
-    return { started: true, message: `Running ${lines.length} lines.` };
+      return { started: true, message: `Running ${lines.length} lines.` };
+    } finally {
+      this.startingJob = false;
+    }
   }
 
   /**
@@ -1248,32 +1289,47 @@ export class WebSerialManager extends GrblMachine<EtchMachineState> {
   }
 
   public async runFrom(line: number): Promise<{ started: boolean; message: string }> {
-    const machine = this.lastProgramMachine ?? this.jobMachine;
-    this.jobMachine = machine;
-    await this.ensureGuideSpotClearedBeforeStream();
-    const refused = this.startBlockedReason([]);
-    if (refused) {
-      this.updateState({ lastError: refused });
-      return { started: false, message: refused };
+    if (!this.state.connected) return { started: false, message: 'Connect to a machine first.' };
+    if (this.startingJob || this.isRunning()) return { started: false, message: 'A job is already running.' };
+    if (this.state.status === 'ALARM') {
+      return {
+        started: false,
+        message: 'The machine is in alarm. Home it, or unlock, before running a job.',
+      };
     }
-    const running = this.runFromLine(line, { isLaser: machine === 'laser' });
-    // The stream's own checks — the travel of what is left, above all — refuse
-    // before its first wait, so a refusal has landed by the next tick.
-    const early = await Promise.race([
-      running.then(
-        () => null,
-        (err: unknown) => (err instanceof Error ? err.message : String(err))
-      ),
-      new Promise<null>((resolve) => setTimeout(() => resolve(null), 0)),
-    ]);
-    if (early) {
-      this.updateState({ lastError: early });
-      return { started: false, message: early };
+    this.startingJob = true;
+    try {
+      const machine = this.lastProgramMachine ?? this.jobMachine;
+      await this.ensureGuideSpotClearedBeforeStream();
+      if (!this.state.connected) return { started: false, message: 'Connect to a machine first.' };
+      if (this.isRunning()) return { started: false, message: 'A job is already running.' };
+      this.jobMachine = machine;
+      const refused = this.startBlockedReason([]);
+      if (refused) {
+        this.updateState({ lastError: refused });
+        return { started: false, message: refused };
+      }
+      const running = this.runFromLine(line, { isLaser: machine === 'laser' });
+      // The stream's own checks — the travel of what is left, above all — refuse
+      // before its first wait, so a refusal has landed by the next tick.
+      const early = await Promise.race([
+        running.then(
+          () => null,
+          (err: unknown) => (err instanceof Error ? err.message : String(err))
+        ),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 0)),
+      ]);
+      if (early) {
+        this.updateState({ lastError: early });
+        return { started: false, message: early };
+      }
+      running.catch((err) => {
+        this.updateState({ lastError: err instanceof Error ? err.message : String(err) });
+      });
+      return { started: true, message: `Running from line ${line}.` };
+    } finally {
+      this.startingJob = false;
     }
-    running.catch((err) => {
-      this.updateState({ lastError: err instanceof Error ? err.message : String(err) });
-    });
-    return { started: true, message: `Running from line ${line}.` };
   }
 
   /**
@@ -1542,6 +1598,12 @@ export class WebSerialManager extends GrblMachine<EtchMachineState> {
     if (!this.state.connected) {
       return { success: false, message: 'Not connected to a machine.' };
     }
+    if (this.isRunning() || this.probingGrid) {
+      return { success: false, message: 'Cannot probe Z while a job or surface probe is running.' };
+    }
+    if (this.state.status === 'ALARM') {
+      return { success: false, message: 'The machine is in alarm. Home it, or unlock, before probing.' };
+    }
     try {
       this.assertProbeCircuit();
     } catch (err) {
@@ -1630,6 +1692,13 @@ export class WebSerialManager extends GrblMachine<EtchMachineState> {
     let operatorAborted = false;
 
     const isLive = this.state.connected;
+    if (isLive) {
+      if (this.probingGrid) throw new Error('A bed surface probe is already running.');
+      if (this.isRunning()) throw new Error('Cannot probe the bed while a job is running.');
+      if (this.state.status === 'ALARM') {
+        throw new Error('The machine is in alarm. Home it, or unlock, before probing.');
+      }
+    }
     // Nothing to assist with when there is no machine to drive: the simulated
     // map would otherwise stop and ask the operator about points it invented.
     const assisted = isLive && opts.mode === 'assisted' && !!opts.onPointReady;

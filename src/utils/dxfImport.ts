@@ -179,7 +179,12 @@ function bulgeArc(p0: Pt, p1: Pt, bulge: number, m: (p: Pt) => Pt, flipY: boolea
     const q = m(p1);
     return ` L ${fmt(q.x)} ${fmt(flipY ? -q.y : q.y)}`;
   }
-  const r = chord / (2 * Math.sin(Math.abs(theta) / 2));
+  const sinHalf = Math.sin(Math.abs(theta) / 2);
+  const r = sinHalf > 1e-9 ? chord / (2 * sinHalf) : Infinity;
+  if (!Number.isFinite(r) || r > 1e9) {
+    const q = m(p1);
+    return ` L ${fmt(q.x)} ${fmt(flipY ? -q.y : q.y)}`;
+  }
   const mid = { x: (p0.x + p1.x) / 2, y: (p0.y + p1.y) / 2 };
   const h = Math.sqrt(Math.max(0, r * r - (chord / 2) * (chord / 2))) * (Math.abs(theta) > Math.PI ? -1 : 1);
   const ux = (p1.x - p0.x) / chord;
@@ -279,8 +284,11 @@ function entityPath(
       let a1 = (num(e, 51, 0) * Math.PI) / 180;
       // DXF arcs always run counter-clockwise from start to end, so an end
       // angle below the start has gone once round the top.
-      while (a1 < a0) a1 += Math.PI * 2;
-      if (a1 - a0 < 1e-9) return null;
+      if (!Number.isFinite(a0) || !Number.isFinite(a1)) return null;
+      const twoPi = Math.PI * 2;
+      const span = ((a1 - a0) % twoPi + twoPi) % twoPi;
+      if (span < 1e-9) return null;
+      a1 = a0 + span;
       return arcPath(cx, cy, r, a0, a1, m, true);
     }
 
@@ -293,8 +301,13 @@ function entityPath(
       const my = num(e, 21, 0);
       const ratio = num(e, 40, 1);
       const t0 = num(e, 41, 0);
-      let t1 = num(e, 42, Math.PI * 2);
-      while (t1 < t0) t1 += Math.PI * 2;
+      const rawT1 = num(e, 42, Math.PI * 2);
+      if (!Number.isFinite(t0) || !Number.isFinite(rawT1)) return null;
+      const twoPi = Math.PI * 2;
+      const rawSpan = rawT1 - t0;
+      const span = rawSpan > 1e-9 && rawSpan <= twoPi + 1e-9
+        ? rawSpan
+        : Math.max(((rawSpan % twoPi) + twoPi) % twoPi || twoPi, 1e-6);
       const a = Math.hypot(mx, my);
       const b = a * ratio;
       if (a <= 0 || b <= 0) return null;
@@ -302,7 +315,6 @@ function entityPath(
       const cos = Math.cos(rot);
       const sin = Math.sin(rot);
       const pts: Pt[] = [];
-      const span = Math.max(t1 - t0, 1e-6);
       const steps = Math.max(16, Math.ceil((span / (Math.PI * 2)) * 64));
       for (let i = 0; i <= steps; i++) {
         const t = t0 + (span * i) / steps;
