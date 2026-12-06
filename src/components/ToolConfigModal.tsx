@@ -16,9 +16,14 @@ const USES = TOOL_OPERATIONS.map((op) => ({ id: op, label: op.charAt(0).toUpperC
  * document's carried tools and the storage warning all hang off.
  */
 export const ToolConfigModal: React.FC = () => {
-  const { isOpen, close, cncTools, setCncTools, resetCncTools, unsaved, layers } = useStore(
+  const isOpen = useStore((s) => s.isToolConfigModalOpen);
+  if (!isOpen) return null;
+  return <ToolConfigModalInner />;
+};
+
+const ToolConfigModalInner: React.FC = () => {
+  const { close, cncTools, setCncTools, resetCncTools, unsaved, layers } = useStore(
     useShallow((s) => ({
-      isOpen: s.isToolConfigModalOpen,
       close: s.closeToolConfigModal,
       // Read for the re-render only: the rack below has just been written
       // whenever this changes.
@@ -47,7 +52,7 @@ export const ToolConfigModal: React.FC = () => {
 
   return (
     <ToolRackModal
-      open={isOpen}
+      open
       onClose={close}
       tools={tools}
       onChange={(next) => setCncTools(next.map(profileFromRackTool).sort((a, b) => a.id - b.id), next)}

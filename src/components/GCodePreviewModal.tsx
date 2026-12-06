@@ -1,7 +1,7 @@
-import React, { useState, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useStore } from '../store/useStore';
 import { useShallow } from 'zustand/react/shallow';
-import { useDialogA11y } from '../hooks/useDialogA11y';
+import { ModalDialog } from './ModalDialog';
 import {
   generateAirCutGCode,
   planAirCutBoundaries,
@@ -66,8 +66,14 @@ function TRAVEL_OPT_HELP(level: number, laserMode: boolean, head: string): strin
 }
 
 export const GCodePreviewModal: React.FC = () => {
+  const isGCodeModalOpen = useStore((s) => s.isGCodeModalOpen);
+  if (!isGCodeModalOpen) return null;
+  return <GCodePreviewModalInner />;
+};
+
+const GCodePreviewModalInner: React.FC = () => {
   const {
-    isGCodeModalOpen, toggleGCodeModal, document, vectorizeText,
+    toggleGCodeModal, document, vectorizeText,
     isVectorizing, textVectorizeError, setHatchDefaults, bedProbeGrid,
     toggleMachineModal,
     setDocumentOrigin,
@@ -77,7 +83,6 @@ export const GCodePreviewModal: React.FC = () => {
     selectedIds,
   } = useStore(
     useShallow((s) => ({
-      isGCodeModalOpen: s.isGCodeModalOpen,
       toggleGCodeModal: s.toggleGCodeModal,
       document: s.document,
       vectorizeText: s.vectorizeText,
@@ -172,10 +177,7 @@ export const GCodePreviewModal: React.FC = () => {
   const setSelectionOnly = (on: boolean) => setSelectionOnlyFor(on ? selectionKey : null);
   const selectionCount = selectedIds.length;
 
-  useEffect(() => {
-    if (!isGCodeModalOpen) return;
-    return webSerialManager.subscribe(setMachine);
-  }, [isGCodeModalOpen]);
+  useEffect(() => webSerialManager.subscribe(setMachine), []);
 
   // Text without usable outlines contributes nothing to the toolpath.
   const unvectorized = useMemo(
@@ -253,7 +255,6 @@ export const GCodePreviewModal: React.FC = () => {
   const isPlanningNow = !planError && (planning || isPlanStale);
 
   useEffect(() => {
-    if (!isGCodeModalOpen) return;
     let live = true;
     const controller = new AbortController();
     const t = setTimeout(() => {
@@ -282,26 +283,7 @@ export const GCodePreviewModal: React.FC = () => {
       clearTimeout(t);
       controller.abort();
     };
-  }, [isGCodeModalOpen, document, exportOpts, travelSpeed, laserMode]);
-
-  /*
-    A closed panel holds no program.
-
-    The plan on screen is kept while the next one is being made — that is what
-    stops the preview flashing empty every time a setting is touched — but it is
-    dropped the moment the panel closes. Reopening it against a document that
-    has since been edited would otherwise show, and offer to the machine, a job
-    the drawing no longer describes.
-  */
-  useEffect(() => {
-    if (!isGCodeModalOpen) return;
-    return () => {
-      setProgram(null);
-      setPlannedInput(null);
-      setPlanError(null);
-      setPlanning(false);
-    };
-  }, [isGCodeModalOpen]);
+  }, [document, exportOpts, travelSpeed, laserMode]);
 
   const plan = program?.plan ?? NO_PLAN;
   // Warnings first and alone; the routine notes are folded away below them.
@@ -333,10 +315,7 @@ export const GCodePreviewModal: React.FC = () => {
    * setting is offered beside it rather than left to be found in the layer
    * inspector after the part has already broken.
    */
-  const scoreRisk = useMemo(
-    () => (isGCodeModalOpen ? scoreLineRisk(document) : null),
-    [isGCodeModalOpen, document]
-  );
+  const scoreRisk = useMemo(() => scoreLineRisk(document), [document]);
 
   // Both sides of the choice, so the checkbox states what it costs rather than
   // only what it is called.
@@ -407,17 +386,17 @@ export const GCodePreviewModal: React.FC = () => {
   }, [machine.jobRunning, machine.jobPaused, machine.wx, machine.wy, machine.wz,
       machine.currentLine, machine.totalLines, activeRun, document]);
 
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogA11y(dialogRef, isGCodeModalOpen, toggleGCodeModal);
-
-  if (!isGCodeModalOpen) return null;
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-4">
-      {/* The plan is made on a worker now, so the panel stays usable while it
-          runs — which is exactly why it has to say that it is running. */}
-      <BusyToast show={planning} label={`Planning ${laserMode ? 'cut path' : 'toolpath'}\u2026`} />
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="gcode-preview-modal-title" className="w-full max-w-4xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col h-[85vh] transition-colors">
+    <ModalDialog
+      onClose={toggleGCodeModal}
+      ariaLabelledBy="gcode-preview-modal-title"
+      overlay={
+        /* The plan is made on a worker now, so the panel stays usable while it
+            runs — which is exactly why it has to say that it is running. */
+        <BusyToast show={planning} label={`Planning ${laserMode ? 'cut path' : 'toolpath'}\u2026`} />
+      }
+      className="w-full max-w-4xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col h-[85vh] transition-colors"
+    >
         {/* Modal Header */}
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -1208,7 +1187,6 @@ export const GCodePreviewModal: React.FC = () => {
             )}
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };

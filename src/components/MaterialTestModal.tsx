@@ -1,7 +1,7 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { X, Grid3x3, AlertTriangle } from 'lucide-react';
 import { useStore } from '../store/useStore';
-import { useDialogA11y } from '../hooks/useDialogA11y';
+import { ModalDialog } from './ModalDialog';
 import { NumberInput } from '@physbox-io/ui';
 import { DocsInfoButton } from './DocsModal';
 import { buildTestGrid, DEFAULT_TEST_GRID, type TestGridOptions } from '../utils/testGrid';
@@ -18,6 +18,11 @@ import { findMaterial } from '../utils/materials';
  */
 export const MaterialTestModal: React.FC = () => {
   const isOpen = useStore((s) => s.isTestGridOpen);
+  if (!isOpen) return null;
+  return <MaterialTestModalInner />;
+};
+
+const MaterialTestModalInner: React.FC = () => {
   const toggle = useStore((s) => s.toggleTestGridModal);
   const document = useStore((s) => s.document);
   const setDocument = useStore((s) => s.setDocument);
@@ -25,8 +30,6 @@ export const MaterialTestModal: React.FC = () => {
   const cncTools = useStore((s) => jobTools(s.document, s.cncTools));
 
   const [opts, setOpts] = useState<TestGridOptions>(DEFAULT_TEST_GRID);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogA11y(dialogRef, isOpen, toggle);
 
   const kind = machineKind(document);
   const isLaser = kind === 'laser';
@@ -38,8 +41,6 @@ export const MaterialTestModal: React.FC = () => {
     () => buildTestGrid(document, opts, cncTools),
     [document, opts, cncTools]
   );
-
-  if (!isOpen) return null;
 
   const set = (patch: Partial<TestGridOptions>) => setOpts((o) => ({ ...o, ...patch }));
 
@@ -59,8 +60,11 @@ export const MaterialTestModal: React.FC = () => {
   const material = findMaterial(document.material);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-4">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="material-test-modal-title" className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+    <ModalDialog
+      onClose={toggle}
+      ariaLabelledBy="material-test-modal-title"
+      className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+    >
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Grid3x3 className="w-5 h-5 text-red-500" />
@@ -236,7 +240,6 @@ export const MaterialTestModal: React.FC = () => {
             Generate Grid
           </button>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };

@@ -1,7 +1,6 @@
-import React, { useRef } from 'react';
-import ReactDOM from 'react-dom';
+import React from 'react';
 import { X, Sparkles, CheckCircle2, ShieldCheck, ArrowRight } from 'lucide-react';
-import { useDialogA11y } from '../hooks/useDialogA11y';
+import { ModalDialog } from './ModalDialog';
 
 interface GuestListModalProps {
   isOpen: boolean;
@@ -10,24 +9,18 @@ interface GuestListModalProps {
 }
 
 export const GuestListModal: React.FC<GuestListModalProps> = ({ isOpen, onClose, userEmail }) => {
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogA11y(dialogRef, isOpen, onClose);
-
   if (!isOpen) return null;
 
-  return ReactDOM.createPortal(
-    <div
-      className="fixed inset-0 z-[99999] bg-slate-900/50 dark:bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
-      onClick={onClose}
+  return (
+    <ModalDialog
+      onClose={onClose}
+      tier="top"
+      portal
+      closeOnBackdrop
+      ariaLabelledBy="guest-list-modal-title"
+      backdropClassName="bg-slate-900/50 dark:bg-black/75 overflow-y-auto"
+      className="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-500/30 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl text-slate-800 dark:text-slate-100 p-6 text-center relative my-auto"
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="guest-list-modal-title"
-        className="bg-white dark:bg-slate-900 border border-indigo-200 dark:border-indigo-500/30 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl text-slate-800 dark:text-slate-100 p-6 text-center relative my-auto"
-        onClick={(e) => e.stopPropagation()}
-      >
         <button
           type="button"
           onClick={onClose}
@@ -84,8 +77,6 @@ export const GuestListModal: React.FC<GuestListModalProps> = ({ isOpen, onClose,
           <span>Continue Exploring PhysBox</span>
           <ArrowRight className="w-4 h-4" />
         </button>
-      </div>
-    </div>,
-    document.body
+    </ModalDialog>
   );
 };

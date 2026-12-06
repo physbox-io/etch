@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import ReactDOM from 'react-dom';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { X, History, RefreshCw, AlertTriangle, Star, ChevronRight, ChevronDown } from 'lucide-react';
-import { useDialogA11y } from '../hooks/useDialogA11y';
+import { ModalDialog } from './ModalDialog';
 import {
   fetchRun,
   fetchRuns,
@@ -190,6 +189,11 @@ const RunDetail: React.FC<{ run: ArchivedRun; samples: RunSample[] }> = ({ run, 
 );
 
 export const JobHistoryModal: React.FC<JobHistoryModalProps> = ({ isOpen, onClose }) => {
+  if (!isOpen) return null;
+  return <JobHistoryModalInner onClose={onClose} />;
+};
+
+const JobHistoryModalInner: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [runs, setRuns] = useState<ArchivedRun[]>([]);
   const [loading, setLoading] = useState(false);
   const [nextBefore, setNextBefore] = useState<string | null>(null);
@@ -255,7 +259,7 @@ export const JobHistoryModal: React.FC<JobHistoryModalProps> = ({ isOpen, onClos
   );
 
   useEffect(() => {
-    if (!isOpen || !signedIn) return;
+    if (!signedIn) return;
     // Not even asked for a free account: the point of this feature is that nothing
     // about the free app changes, and a console full of handled 403s is a change.
     if (!isPro) return;
@@ -265,10 +269,7 @@ export const JobHistoryModal: React.FC<JobHistoryModalProps> = ({ isOpen, onClos
     // UserProfileButton documents for the same reason.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     void load();
-  }, [isOpen, signedIn, isPro, load]);
-
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogA11y(dialogRef, isOpen, onClose);
+  }, [signedIn, isPro, load]);
 
   const toggleRun = async (run: ArchivedRun) => {
     if (openId === run.id) {
@@ -288,21 +289,16 @@ export const JobHistoryModal: React.FC<JobHistoryModalProps> = ({ isOpen, onClos
     }
   };
 
-  if (!isOpen) return null;
-
-  return ReactDOM.createPortal(
-    <div
-      className="fixed inset-0 z-[99999] bg-slate-900/50 dark:bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
-      onClick={onClose}
+  return (
+    <ModalDialog
+      onClose={onClose}
+      tier="top"
+      portal
+      closeOnBackdrop
+      ariaLabelledBy="job-history-modal-title"
+      backdropClassName="bg-slate-900/50 dark:bg-black/75 overflow-y-auto"
+      className="relative bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col shadow-2xl my-auto overflow-hidden text-slate-800 dark:text-slate-100"
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="job-history-modal-title"
-        className="relative bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 rounded-2xl w-full max-w-3xl max-h-[85vh] flex flex-col shadow-2xl my-auto overflow-hidden text-slate-800 dark:text-slate-100"
-        onClick={(e) => e.stopPropagation()}
-      >
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/90 shrink-0">
           <div className="flex items-center gap-3">
             <div className="p-2 bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 rounded-xl border border-indigo-200 dark:border-indigo-500/20">
@@ -465,8 +461,6 @@ export const JobHistoryModal: React.FC<JobHistoryModalProps> = ({ isOpen, onClos
             </div>
           </>
         )}
-      </div>
-    </div>,
-    document.body
+    </ModalDialog>
   );
 };

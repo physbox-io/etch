@@ -1,11 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { X, Sparkles, AlertTriangle, Shuffle } from 'lucide-react';
 import { NumberInput } from '@physbox-io/ui';
 import { useStore } from '../store/useStore';
-import { useDialogA11y } from '../hooks/useDialogA11y';
+import { ModalDialog } from './ModalDialog';
 import {
   ornamentById, planOrnament, defaultOrnamentRegion, ornamentPathOptions,
-  type OrnamentOptions, type OrnamentRegion,
+  type OrnamentOptions, type OrnamentRegion, type OrnamentSpec,
 } from '../utils/ornaments';
 import { jobTools } from '../utils/tooling';
 
@@ -18,36 +18,27 @@ import { jobTools } from '../utils/tooling';
  */
 export const OrnamentModal: React.FC = () => {
   const id = useStore((s) => s.ornamentId);
+  const spec = id ? ornamentById(id) : undefined;
+  if (!spec) return null;
+  return <OrnamentModalInner key={spec.id} spec={spec} />;
+};
+
+const OrnamentModalInner: React.FC<{ spec: OrnamentSpec }> = ({ spec }) => {
   const close = useStore((s) => s.closeOrnament);
   const document = useStore((s) => s.document);
   const cncTools = useStore((s) => jobTools(s.document, s.cncTools));
   const addOrnament = useStore((s) => s.addOrnament);
 
-  const spec = id ? ornamentById(id) : undefined;
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogA11y(dialogRef, Boolean(spec), close);
   const derivedRegion = useMemo(() => defaultOrnamentRegion(document), [document]);
   const [region, setRegion] = useState<OrnamentRegion | null>(null);
-  const [opts, setOpts] = useState<OrnamentOptions>({});
-  const [syncedId, setSyncedId] = useState<string | null>(null);
-
-  // Folded in during render: an effect would draw one frame of the new
-  // ornament's dialog holding the previous one's options, and those options
-  // index into a different set of fields entirely.
-  if (spec && syncedId !== spec.id) {
-    setSyncedId(spec.id);
-    setOpts({ ...spec.defaults });
-    setRegion(null);
-  }
+  const [opts, setOpts] = useState<OrnamentOptions>(() => ({ ...spec.defaults }));
 
   const activeRegion = region ?? derivedRegion;
   const plan = useMemo(
-    () => (spec ? planOrnament(document, spec, activeRegion, opts, cncTools) : null),
+    () => planOrnament(document, spec, activeRegion, opts, cncTools),
     [document, spec, activeRegion, opts, cncTools]
   );
   const pathChoices = useMemo(() => ornamentPathOptions(document), [document]);
-
-  if (!spec || !plan) return null;
 
   /*
    * An ornament grown along a path decides its own region, so the preview and
@@ -71,8 +62,11 @@ export const OrnamentModal: React.FC = () => {
   const label = 'text-[10px] text-slate-500 dark:text-slate-400 uppercase font-semibold';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-4">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="ornament-modal-title" className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+    <ModalDialog
+      onClose={close}
+      ariaLabelledBy="ornament-modal-title"
+      className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+    >
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-purple-500" />
@@ -247,7 +241,6 @@ export const OrnamentModal: React.FC = () => {
             Add {spec.label}
           </button>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };

@@ -13,7 +13,7 @@ import {
 } from '../utils/imageProcessor';
 import { camWorker } from '../utils/camWorkerClient';
 import { usePanZoom } from '../hooks/usePanZoom';
-import { useDialogA11y } from '../hooks/useDialogA11y';
+import { ModalDialog } from './ModalDialog';
 import { ZoomControls } from './ZoomControls';
 import { BusyToast } from './BusyToast';
 import { DocsInfoButton } from './DocsModal';
@@ -33,8 +33,13 @@ import {
 } from 'lucide-react';
 
 export const ImageImportModal: React.FC = () => {
+  const isImageImportOpen = useStore((s) => s.isImageImportOpen);
+  if (!isImageImportOpen) return null;
+  return <ImageImportModalInner />;
+};
+
+const ImageImportModalInner: React.FC = () => {
   const {
-    isImageImportOpen,
     imageImportFile,
     closeImageImport,
     document: doc,
@@ -42,7 +47,6 @@ export const ImageImportModal: React.FC = () => {
     cncTools,
   } = useStore(
     useShallow((s) => ({
-      isImageImportOpen: s.isImageImportOpen,
       imageImportFile: s.imageImportFile,
       closeImageImport: s.closeImageImport,
       document: s.document,
@@ -122,8 +126,10 @@ export const ImageImportModal: React.FC = () => {
    */
   const lockAspect = true;
   const [aspectRatio, setAspectRatio] = useState<number>(1);
-  const [targetLayerId, setTargetLayerId] = useState<string>(activeLayerId || doc.layers[0]?.id || 'cut');
-  const wasOpen = useRef(false);
+  // Freshly initialized on each open because ImageImportModalInner mounts lazily.
+  const [targetLayerId, setTargetLayerId] = useState<string>(() =>
+    doc.layers.some((l) => l.id === activeLayerId) ? activeLayerId : doc.layers[0]?.id || ''
+  );
 
   /**
    * The layers a shaded image may land on, and the one it will.
@@ -168,29 +174,6 @@ export const ImageImportModal: React.FC = () => {
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  /**
-   * The target layer is re-picked every time the dialog opens.
-   *
-   * This component is mounted for the life of the app — it renders null while
-   * closed — so the `useState` initializer above ran once, at boot, against the
-   * document that happened to be loaded then. Load an SVG or a saved file after
-   * that and its layers are named for the artwork ('svg_1', …), while this still
-   * said 'cut'. The `<select>` shows its first option when its value matches no
-   * option, so the dialog looked right and the import landed on a layer the
-   * document did not have. Such an element still draws on the canvas — the
-   * canvas iterates elements — but the toolpath planner iterates *layers*, so it
-   * was never reached: the artwork appeared on the bed and the preview said
-   * there was nothing to machine. That is what "image import will not etch" was.
-   */
-  useEffect(() => {
-    if (isImageImportOpen && !wasOpen.current) {
-      setTargetLayerId(
-        doc.layers.some((l) => l.id === activeLayerId) ? activeLayerId : doc.layers[0]?.id || ''
-      );
-    }
-    wasOpen.current = isImageImportOpen;
-  }, [isImageImportOpen, doc.layers, activeLayerId]);
-
   /*
    * Load the picture the dialog was opened with.
    *
@@ -204,7 +187,7 @@ export const ImageImportModal: React.FC = () => {
    * slower one land afterwards and replace it.
    */
   useEffect(() => {
-    if (!isImageImportOpen || !imageImportFile) return;
+    if (!imageImportFile) return;
     let cancelled = false;
     const url = URL.createObjectURL(imageImportFile);
     loadImageElement(url)
@@ -222,7 +205,7 @@ export const ImageImportModal: React.FC = () => {
       cancelled = true;
       URL.revokeObjectURL(url);
     };
-  }, [isImageImportOpen, imageImportFile, doc.width]);
+  }, [imageImportFile, doc.width]);
 
   /**
    * Shut the dialog, and forget the picture with it.
@@ -338,11 +321,6 @@ export const ImageImportModal: React.FC = () => {
     };
   }, [loadedImg, options, targetLayerId]);
 
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogA11y(dialogRef, isImageImportOpen, close);
-
-  if (!isImageImportOpen) return null;
-
   const handleWidthChange = (val: number | undefined) => {
     if (val === undefined) return;
     const w = Math.max(1, val);
@@ -436,12 +414,18 @@ export const ImageImportModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-md flex items-center justify-center p-4 select-none">
-      {/* Tracing runs on the CAM worker, so the sliders keep moving while it
-          works — and the preview underneath is still the previous trace until
-          it comes back. */}
-      <BusyToast show={tracing} label="Tracing image…" />
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="image-import-modal-title" className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden text-slate-800 dark:text-slate-100">
+    <ModalDialog
+      onClose={close}
+      ariaLabelledBy="image-import-modal-title"
+      backdropClassName="bg-slate-950/70 select-none"
+      overlay={
+        /* Tracing runs on the CAM worker, so the sliders keep moving while it
+            works — and the preview underneath is still the previous trace until
+            it comes back. */
+        <BusyToast show={tracing} label="Tracing image…" />
+      }
+      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden text-slate-800 dark:text-slate-100"
+    >
         {/* Header */}
         <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-slate-50 dark:bg-slate-900/50">
           <div className="flex items-center gap-3">
@@ -1179,7 +1163,6 @@ export const ImageImportModal: React.FC = () => {
             </button>
           </div>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };

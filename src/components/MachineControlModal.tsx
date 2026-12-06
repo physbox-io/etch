@@ -27,7 +27,7 @@ import {
   getStoredAuthToken,
 } from '../utils/apiClient';
 import { machineBedStore } from '../utils/machineBed';
-import { useDialogA11y } from '../hooks/useDialogA11y';
+import { ModalDialog } from './ModalDialog';
 
 /** Bounds of everything visible, in bed mm — what framing traces and probing covers. */
 function useJobBounds() {
@@ -58,21 +58,10 @@ function useJobBounds() {
 }
 
 export const MachineControlModal: React.FC = () => {
-  const { isMachineModalOpen, toggleMachineModal, openDocs, bedProbeGrid, setBedProbeGrid, document } = useStore(
-    useShallow((s) => ({
-      isMachineModalOpen: s.isMachineModalOpen,
-      toggleMachineModal: s.toggleMachineModal,
-      openDocs: s.openDocs,
-      bedProbeGrid: s.bedProbeGrid,
-      setBedProbeGrid: s.setBedProbeGrid,
-      document: s.document,
-    })),
-  );
-  // Decides what framing and probing mean: a laser holds one height and has no
-  // touch plate, a router plunges and does.
-  const isLaser = machineKind(document) === 'laser';
-  const words = machineWords(machineKind(document));
-  const [status, setStatus] = useState<MachineStatus>(() => webSerialManager.getStatus());
+  const isMachineModalOpen = useStore((s) => s.isMachineModalOpen);
+  // Primitive boolean selector: never re-renders during 60fps canvas drags,
+  // while keeping the machine layer's kind in sync even before the modal opens.
+  const isLaser = useStore((s) => machineKind(s.document) === 'laser');
 
   // The machine layer is told what it is connected to, not left to guess: the
   // telemetry it posts carries one `S` word, and whether that reads as RPM or
@@ -80,6 +69,47 @@ export const MachineControlModal: React.FC = () => {
   useEffect(() => {
     webSerialManager.setMachineKind(isLaser ? 'laser' : 'cnc');
   }, [isLaser]);
+
+  /*
+   * Pick the machine back up when the app opens.
+   *
+   * Only one attempt. A cloud link reconnects with nobody present — the box is
+   * on the far end waiting. USB reconnects only to the port this origin was
+   * granted last time (`autoConnect`), since a port permission prompt must
+   * never be raised unprompted. Silent on failure: the box may simply be
+   * asleep, and an error on every launch for a machine nobody is about to use
+   * teaches people to ignore errors.
+   */
+  useEffect(() => {
+    const { kind, deviceId: savedDevice } = readMachineLink();
+    if (kind !== 'cloud') {
+      void webSerialManager.autoConnect(115200).catch(() => {});
+      return;
+    }
+    if (!savedDevice) return;
+    if (webSerialManager.getStatus().connected) return;
+    webSerialManager.setTransport('wifi', savedDevice);
+    void webSerialManager.connect(115200).catch(() => {});
+    // Once per mount: a resume, not a retry loop.
+  }, []);
+
+  if (!isMachineModalOpen) return null;
+  return <MachineControlModalInner isLaser={isLaser} />;
+};
+
+const MachineControlModalInner: React.FC<{ isLaser: boolean }> = ({ isLaser }) => {
+  const { toggleMachineModal, openDocs, bedProbeGrid, setBedProbeGrid } = useStore(
+    useShallow((s) => ({
+      toggleMachineModal: s.toggleMachineModal,
+      openDocs: s.openDocs,
+      bedProbeGrid: s.bedProbeGrid,
+      setBedProbeGrid: s.setBedProbeGrid,
+    })),
+  );
+  // Decides what framing and probing mean: a laser holds one height and has no
+  // touch plate, a router plunges and does.
+  const words = machineWords(isLaser ? 'laser' : 'cnc');
+  const [status, setStatus] = useState<MachineStatus>(() => webSerialManager.getStatus());
 
   /*
    * How the machine is reached, shared with the other PhysBox apps (Etch calls
@@ -104,7 +134,7 @@ export const MachineControlModal: React.FC = () => {
   const logEndRef = useRef<HTMLDivElement>(null);
   const jobBounds = useJobBounds();
 
-  // Gate on the first real connect attempt only. The auto-resume effect below
+  // Gate on the first real connect attempt only. The auto-resume effect above
   // never reaches this — it only fires for a device already connected once
   // before, which means the warning already ran.
   const safety = useSafetyGate('etchSafetyAck', { laser: isLaser, onOpenLicense: () => openDocs('license') });
@@ -130,37 +160,9 @@ export const MachineControlModal: React.FC = () => {
     []
   );
 
-  /*
-   * Pick the machine back up when the app opens.
-   *
-   * Only one attempt. A cloud link reconnects with nobody present — the box is
-   * on the far end waiting. USB reconnects only to the port this origin was
-   * granted last time (`autoConnect`), since a port permission prompt must
-   * never be raised unprompted. Silent on failure: the box may simply be
-   * asleep, and an error on every launch for a machine nobody is about to use
-   * teaches people to ignore errors.
-   */
-  useEffect(() => {
-    const { kind, deviceId: savedDevice } = readMachineLink();
-    if (kind !== 'cloud') {
-      void webSerialManager.autoConnect(115200).catch(() => {});
-      return;
-    }
-    if (!savedDevice) return;
-    if (webSerialManager.getStatus().connected) return;
-    webSerialManager.setTransport('wifi', savedDevice);
-    void webSerialManager.connect(115200).catch(() => {});
-    // Once per mount: a resume, not a retry loop.
-  }, []);
-
   useEffect(() => {
     logEndRef.current?.scrollIntoView({ block: 'end' });
   }, [log]);
-
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogA11y(dialogRef, isMachineModalOpen, toggleMachineModal);
-
-  if (!isMachineModalOpen) return null;
 
   const handleConsoleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -175,8 +177,13 @@ export const MachineControlModal: React.FC = () => {
     'flex-1 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-800 dark:text-slate-200 text-xs rounded-lg flex items-center justify-center gap-1 cursor-pointer';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-4">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="machine-control-modal-title" className="w-full max-w-5xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col h-[85vh] transition-colors">
+    <ModalDialog
+      onClose={toggleMachineModal}
+      tier="elevated"
+      ariaLabelledBy="machine-control-modal-title"
+      overlay={safety.dialog}
+      className="w-full max-w-5xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col h-[85vh] transition-colors"
+    >
         {/* Header */}
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -466,9 +473,6 @@ export const MachineControlModal: React.FC = () => {
             </form>
           </div>
         </div>
-      </div>
-
-      {safety.dialog}
-    </div>
+    </ModalDialog>
   );
 };

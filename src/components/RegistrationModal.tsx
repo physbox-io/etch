@@ -1,8 +1,8 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { X, Target, AlertTriangle } from 'lucide-react';
 import { useStore } from '../store/useStore';
 import { NumberInput } from '@physbox-io/ui';
-import { useDialogA11y } from '../hooks/useDialogA11y';
+import { ModalDialog } from './ModalDialog';
 import {
   defaultRegistration,
   planRegistration,
@@ -25,6 +25,11 @@ import { jobTools, machineKind } from '../utils/tooling';
  */
 export const RegistrationModal: React.FC = () => {
   const isOpen = useStore((s) => s.isRegistrationOpen);
+  if (!isOpen) return null;
+  return <RegistrationModalInner />;
+};
+
+const RegistrationModalInner: React.FC = () => {
   const toggle = useStore((s) => s.toggleRegistrationModal);
   const document = useStore((s) => s.document);
   const cncTools = useStore((s) => jobTools(s.document, s.cncTools));
@@ -37,8 +42,6 @@ export const RegistrationModal: React.FC = () => {
   const [opts, setOpts] = useState<RegistrationOptions | null>(null);
   const [allSheets, setAllSheets] = useState(true);
   const active = opts ?? derived;
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogA11y(dialogRef, isOpen, toggle);
 
   // Re-planned on every keystroke: it is a handful of circles, and the warnings
   // are the reason the dialog exists.
@@ -46,8 +49,6 @@ export const RegistrationModal: React.FC = () => {
     () => planRegistration(document, active, cncTools),
     [document, active, cncTools]
   );
-
-  if (!isOpen) return null;
 
   const set = (patch: Partial<RegistrationOptions>) => setOpts({ ...active, ...patch });
   const isLaser = machineKind(document) === 'laser';
@@ -80,8 +81,11 @@ export const RegistrationModal: React.FC = () => {
   const label = 'text-[10px] text-slate-500 dark:text-slate-400 uppercase font-semibold';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-4">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="registration-modal-title" className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+    <ModalDialog
+      onClose={toggle}
+      ariaLabelledBy="registration-modal-title"
+      className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+    >
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Target className="w-5 h-5 text-violet-500" />
@@ -209,7 +213,6 @@ export const RegistrationModal: React.FC = () => {
             {allSheets && tabs.length > 1 ? `Add to ${tabs.length} Sheets` : 'Add Holes'}
           </button>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };

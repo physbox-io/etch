@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useStore } from '../store/useStore';
 import { useShallow } from 'zustand/react/shallow';
-import { useDialogA11y } from '../hooks/useDialogA11y';
+import { ModalDialog } from './ModalDialog';
 import {
   CLIP_ART_CATEGORIES,
   CLIP_ART_INDEX,
@@ -25,9 +25,14 @@ import { X, Image } from 'lucide-react';
 const REVEAL_BATCH = 8;
 
 export const ClipArtModal: React.FC = () => {
-  const { isClipArtModalOpen, toggleClipArtModal, addElement, activeLayerId, document } = useStore(
+  const isClipArtModalOpen = useStore((s) => s.isClipArtModalOpen);
+  if (!isClipArtModalOpen) return null;
+  return <ClipArtModalInner />;
+};
+
+const ClipArtModalInner: React.FC = () => {
+  const { toggleClipArtModal, addElement, activeLayerId, document } = useStore(
     useShallow((s) => ({
-      isClipArtModalOpen: s.isClipArtModalOpen,
       toggleClipArtModal: s.toggleClipArtModal,
       addElement: s.addElement,
       activeLayerId: s.activeLayerId,
@@ -36,12 +41,9 @@ export const ClipArtModal: React.FC = () => {
   );
   const [paths, setPaths] = useState<Record<string, string> | null>(null);
   const [revealed, setRevealed] = useState(0);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogA11y(dialogRef, isClipArtModalOpen, toggleClipArtModal);
 
   // Geometry lives on its own chunk; opening the gallery is what asks for it.
   useEffect(() => {
-    if (!isClipArtModalOpen || paths) return;
     let alive = true;
     void loadClipArt().then((items) => {
       if (!alive) return;
@@ -50,7 +52,7 @@ export const ClipArtModal: React.FC = () => {
     return () => {
       alive = false;
     };
-  }, [isClipArtModalOpen, paths]);
+  }, []);
 
   useEffect(() => {
     if (!paths) return;
@@ -64,8 +66,6 @@ export const ClipArtModal: React.FC = () => {
     raf = requestAnimationFrame(step);
     return () => cancelAnimationFrame(raf);
   }, [paths]);
-
-  if (!isClipArtModalOpen) return null;
 
   const activeLayer = document.layers.find((l) => l.id === activeLayerId) || document.layers[0];
   const strokeColor = activeLayer.color || '#ef4444';
@@ -96,8 +96,11 @@ export const ClipArtModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-4">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="clip-art-modal-title" className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh] transition-colors">
+    <ModalDialog
+      onClose={toggleClipArtModal}
+      ariaLabelledBy="clip-art-modal-title"
+      className="w-full max-w-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh] transition-colors"
+    >
         {/* Header */}
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
@@ -162,7 +165,6 @@ export const ClipArtModal: React.FC = () => {
             </div>
           ))}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };

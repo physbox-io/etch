@@ -1,8 +1,8 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { X, Waves, AlertTriangle } from 'lucide-react';
 import { NumberInput } from '@physbox-io/ui';
 import { useStore } from '../store/useStore';
-import { useDialogA11y } from '../hooks/useDialogA11y';
+import { ModalDialog } from './ModalDialog';
 import {
   defaultLivingHinge,
   planLivingHinge,
@@ -24,6 +24,11 @@ import { jobTools } from '../utils/tooling';
  */
 export const LivingHingeModal: React.FC = () => {
   const isOpen = useStore((s) => s.isLivingHingeOpen);
+  if (!isOpen) return null;
+  return <LivingHingeModalInner />;
+};
+
+const LivingHingeModalInner: React.FC = () => {
   const toggle = useStore((s) => s.toggleLivingHingeModal);
   const document = useStore((s) => s.document);
   const cncTools = useStore((s) => jobTools(s.document, s.cncTools));
@@ -32,15 +37,11 @@ export const LivingHingeModal: React.FC = () => {
   const derived = useMemo(() => defaultLivingHinge(document), [document]);
   const [opts, setOpts] = useState<LivingHingeOptions | null>(null);
   const active = opts ?? derived;
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogA11y(dialogRef, isOpen, toggle);
 
   const plan = useMemo(
     () => planLivingHinge(document, active, cncTools),
     [document, active, cncTools]
   );
-
-  if (!isOpen) return null;
 
   const set = (patch: Partial<LivingHingeOptions>) => setOpts({ ...active, ...patch });
 
@@ -57,8 +58,11 @@ export const LivingHingeModal: React.FC = () => {
   const previewD = plan.elements[0]?.d ?? '';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-4">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="living-hinge-modal-title" className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+    <ModalDialog
+      onClose={toggle}
+      ariaLabelledBy="living-hinge-modal-title"
+      className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+    >
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Waves className="w-5 h-5 text-sky-500" />
@@ -230,7 +234,6 @@ export const LivingHingeModal: React.FC = () => {
             Add Hinge
           </button>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };

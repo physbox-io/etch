@@ -1,8 +1,8 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { X, Grid3x3, AlertTriangle } from 'lucide-react';
 import { NumberInput } from '@physbox-io/ui';
 import { useStore } from '../store/useStore';
-import { useDialogA11y } from '../hooks/useDialogA11y';
+import { ModalDialog } from './ModalDialog';
 import {
   defaultPerforation,
   planPerforation,
@@ -23,6 +23,11 @@ import { jobTools } from '../utils/tooling';
  */
 export const PerforationModal: React.FC = () => {
   const isOpen = useStore((s) => s.isPerforationOpen);
+  if (!isOpen) return null;
+  return <PerforationModalInner />;
+};
+
+const PerforationModalInner: React.FC = () => {
   const toggle = useStore((s) => s.togglePerforationModal);
   const document = useStore((s) => s.document);
   const cncTools = useStore((s) => jobTools(s.document, s.cncTools));
@@ -31,15 +36,11 @@ export const PerforationModal: React.FC = () => {
   const derived = useMemo(() => defaultPerforation(document), [document]);
   const [opts, setOpts] = useState<PerforationOptions | null>(null);
   const active = opts ?? derived;
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogA11y(dialogRef, isOpen, toggle);
 
   const plan = useMemo(
     () => planPerforation(document, active, cncTools),
     [document, active, cncTools]
   );
-
-  if (!isOpen) return null;
 
   const set = (patch: Partial<PerforationOptions>) => setOpts({ ...active, ...patch });
   const add = () => { addPerforation(plan); toggle(); };
@@ -57,8 +58,11 @@ export const PerforationModal: React.FC = () => {
   const webTight = plan.holes > 0 && plan.minWebMm < 1;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-4">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="perforation-modal-title" className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+    <ModalDialog
+      onClose={toggle}
+      ariaLabelledBy="perforation-modal-title"
+      className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+    >
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Grid3x3 className="w-5 h-5 text-teal-500" />
@@ -221,7 +225,6 @@ export const PerforationModal: React.FC = () => {
             Add Perforation
           </button>
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };

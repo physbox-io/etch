@@ -1,8 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import ReactDOM from 'react-dom';
+import React, { useCallback, useEffect, useState } from 'react';
 import { X, Radio, Clock, AlertTriangle, RefreshCw, Cpu, Star } from 'lucide-react';
 import { fetchLatestTelemetry, MachiningTelemetry, isProAccount } from '../utils/apiClient';
-import { useDialogA11y } from '../hooks/useDialogA11y';
+import { ModalDialog } from './ModalDialog';
 
 interface RemoteMachiningModalProps {
   isOpen: boolean;
@@ -10,6 +9,11 @@ interface RemoteMachiningModalProps {
 }
 
 export const RemoteMachiningModal: React.FC<RemoteMachiningModalProps> = ({ isOpen, onClose }) => {
+  if (!isOpen) return null;
+  return <RemoteMachiningModalInner onClose={onClose} />;
+};
+
+const RemoteMachiningModalInner: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const [telemetry, setTelemetry] = useState<MachiningTelemetry[]>([]);
   /*
    * Loading is the state this opens in, rather than something switched on when
@@ -19,8 +23,6 @@ export const RemoteMachiningModal: React.FC<RemoteMachiningModalProps> = ({ isOp
    * spent before the panel had drawn once.
    */
   const [loading, setLoading] = useState(true);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogA11y(dialogRef, isOpen, onClose);
 
   const loadData = useCallback(async () => {
     try {
@@ -31,29 +33,23 @@ export const RemoteMachiningModal: React.FC<RemoteMachiningModalProps> = ({ isOp
   }, []);
 
   useEffect(() => {
-    if (!isOpen) return;
     void loadData();
     const interval = setInterval(() => void loadData(), 3000);
     return () => {
       clearInterval(interval);
     };
-  }, [isOpen, loadData]);
+  }, [loadData]);
 
-  if (!isOpen) return null;
-
-  return ReactDOM.createPortal(
-    <div
-      className="fixed inset-0 z-[99999] bg-slate-900/50 dark:bg-black/75 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto"
-      onClick={onClose}
+  return (
+    <ModalDialog
+      onClose={onClose}
+      tier="top"
+      portal
+      closeOnBackdrop
+      ariaLabelledBy="remote-machining-modal-title"
+      backdropClassName="bg-slate-900/50 dark:bg-black/75 overflow-y-auto"
+      className="relative bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl my-auto overflow-hidden text-slate-800 dark:text-slate-100"
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="remote-machining-modal-title"
-        className="relative bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/80 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl my-auto overflow-hidden text-slate-800 dark:text-slate-100"
-        onClick={(e) => e.stopPropagation()}
-      >
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/90 shrink-0">
           <div className="flex items-center gap-3">
@@ -221,8 +217,6 @@ export const RemoteMachiningModal: React.FC<RemoteMachiningModalProps> = ({ isOp
             Close
           </button>
         </div>
-      </div>
-    </div>,
-    document.body
+    </ModalDialog>
   );
 };

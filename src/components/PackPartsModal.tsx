@@ -1,7 +1,7 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { X, LayoutGrid, AlertTriangle } from 'lucide-react';
 import { useStore, type PackReport } from '../store/useStore';
-import { useDialogA11y } from '../hooks/useDialogA11y';
+import { ModalDialog } from './ModalDialog';
 import { clusterParts, partGapMm } from '../utils/packParts';
 import { jobTools, machineWords, machineKind } from '../utils/tooling';
 
@@ -20,6 +20,11 @@ import { jobTools, machineWords, machineKind } from '../utils/tooling';
  */
 export const PackPartsModal: React.FC = () => {
   const isOpen = useStore((s) => s.isPackOpen);
+  if (!isOpen) return null;
+  return <PackPartsModalInner />;
+};
+
+const PackPartsModalInner: React.FC = () => {
   const toggle = useStore((s) => s.togglePackModal);
   const document = useStore((s) => s.document);
   const tabs = useStore((s) => s.tabs);
@@ -29,11 +34,6 @@ export const PackPartsModal: React.FC = () => {
 
   const [includeOtherSheets, setIncludeOtherSheets] = useState(false);
   const [report, setReport] = useState<PackReport | null>(null);
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useDialogA11y(dialogRef, isOpen, () => {
-    setReport(null);
-    toggle();
-  });
 
   const gap = useMemo(() => partGapMm(document, cncTools), [document, cncTools]);
   const parts = useMemo(() => clusterParts(document.elements), [document.elements]);
@@ -44,8 +44,6 @@ export const PackPartsModal: React.FC = () => {
         .reduce((total, t) => total + clusterParts(t.document.elements).length, 0),
     [tabs, activeTabId]
   );
-
-  if (!isOpen) return null;
 
   const words = machineWords(machineKind(document));
   const movable = parts.filter((p) => !p.fixed).length;
@@ -58,8 +56,11 @@ export const PackPartsModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-4">
-      <div ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="pack-parts-modal-title" className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]">
+    <ModalDialog
+      onClose={close}
+      ariaLabelledBy="pack-parts-modal-title"
+      className="w-full max-w-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+    >
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <LayoutGrid className="w-5 h-5 text-violet-500" />
@@ -212,7 +213,6 @@ export const PackPartsModal: React.FC = () => {
             </button>
           )}
         </div>
-      </div>
-    </div>
+    </ModalDialog>
   );
 };
