@@ -46,18 +46,48 @@ export function normalizePathD(d: string): Seg[] {
   return normalize(d);
 }
 
-function normalize(d: string): Seg[] {
-  const out: Seg[] = [];
+export interface SvgPathVisitor {
+  moveTo(x: number, y: number): void;
+  lineTo(x: number, y: number): void;
+  cubicTo(from: Pt, c1: Pt, c2: Pt, to: Pt): void;
+  quadTo(from: Pt, c: Pt, to: Pt): void;
+  arcTo(
+    from: Pt,
+    rx: number,
+    ry: number,
+    xAxisRotDeg: number,
+    largeArc: boolean,
+    sweep: boolean,
+    to: Pt
+  ): void;
+  closePath(startX: number, startY: number): void;
+}
+
+/**
+ * Tokenises an SVG `d` string and drives `visitor` with resolved absolute
+ * commands (expanding relative commands, H/V shorthands, implicit lineto pairs
+ * after M/m, smooth S/T control-point reflections, and run-together arc flags).
+ *
+ * Shared by `normalizePathD` (which converts quads/arcs to cubics) and
+ * `flattenPath` (which samples quads/arcs directly), so both stay in lockstep
+ * on SVG grammar quirks without allocating intermediate segment arrays.
+ */
+export function parseSvgPath(d: string, visitor: SvgPathVisitor): void {
   const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?/g);
-  if (!tokens) return out;
+  if (!tokens) return;
 
   let i = 0;
   let cmd = '';
-  let cx = 0, cy = 0, sx = 0, sy = 0;
+  let cx = 0;
+  let cy = 0;
+  // Subpath start, restored by Z so the next segment continues from there.
+  let sx = 0;
+  let sy = 0;
+  // Previous control point, for the smooth (S/T) shorthands.
   let prevCubic: Pt | null = null;
   let prevQuad: Pt | null = null;
 
-  const num = () => {
+  const num = (): number => {
     const v = parseFloat(tokens[i++]);
     return Number.isFinite(v) ? v : 0;
   };
@@ -83,28 +113,26 @@ function normalize(d: string): Seg[] {
     return num() !== 0 ? 1 : 0;
   };
 
-  const quadToCubic = (p0: Pt, q: Pt, p1: Pt): { c1: Pt; c2: Pt } => ({
-    c1: { x: p0.x + (2 / 3) * (q.x - p0.x), y: p0.y + (2 / 3) * (q.y - p0.y) },
-    c2: { x: p1.x + (2 / 3) * (q.x - p1.x), y: p1.y + (2 / 3) * (q.y - p1.y) },
-  });
-
   while (i < tokens.length) {
     if (/^[a-zA-Z]$/.test(tokens[i])) {
       cmd = tokens[i++];
       if (cmd === 'M' || cmd === 'm') {
         const rel = cmd === 'm';
-        const x = num(), y = num();
+        const x = num();
+        const y = num();
         cx = rel ? cx + x : x;
         cy = rel ? cy + y : y;
-        sx = cx; sy = cy;
-        out.push({ c: 'M', p: { x: cx, y: cy } });
+        sx = cx;
+        sy = cy;
+        visitor.moveTo(cx, cy);
         cmd = rel ? 'l' : 'L'; // trailing pairs of an M are implicit lineto
         prevCubic = prevQuad = null;
         continue;
       }
       if (cmd === 'Z' || cmd === 'z') {
-        out.push({ c: 'Z' });
-        cx = sx; cy = sy;
+        visitor.closePath(sx, sy);
+        cx = sx;
+        cy = sy;
         prevCubic = prevQuad = null;
         continue;
       }
@@ -112,40 +140,48 @@ function normalize(d: string): Seg[] {
     }
 
     switch (cmd) {
-      case 'L': case 'l': {
-        const x = num(), y = num();
+      case 'L':
+      case 'l': {
+        const x = num();
+        const y = num();
         cx = cmd === 'l' ? cx + x : x;
         cy = cmd === 'l' ? cy + y : y;
-        out.push({ c: 'L', p: { x: cx, y: cy } });
+        visitor.lineTo(cx, cy);
         prevCubic = prevQuad = null;
         break;
       }
-      case 'H': case 'h': {
+      case 'H':
+      case 'h': {
         const x = num();
         cx = cmd === 'h' ? cx + x : x;
-        out.push({ c: 'L', p: { x: cx, y: cy } });
+        visitor.lineTo(cx, cy);
         prevCubic = prevQuad = null;
         break;
       }
-      case 'V': case 'v': {
+      case 'V':
+      case 'v': {
         const y = num();
         cy = cmd === 'v' ? cy + y : y;
-        out.push({ c: 'L', p: { x: cx, y: cy } });
+        visitor.lineTo(cx, cy);
         prevCubic = prevQuad = null;
         break;
       }
-      case 'C': case 'c': {
+      case 'C':
+      case 'c': {
         const rel = cmd === 'c';
         const x1 = num(), y1 = num(), x2 = num(), y2 = num(), x = num(), y = num();
         const c1 = { x: rel ? cx + x1 : x1, y: rel ? cy + y1 : y1 };
         const c2 = { x: rel ? cx + x2 : x2, y: rel ? cy + y2 : y2 };
         const p = { x: rel ? cx + x : x, y: rel ? cy + y : y };
-        out.push({ c: 'C', c1, c2, p });
-        cx = p.x; cy = p.y;
-        prevCubic = c2; prevQuad = null;
+        visitor.cubicTo({ x: cx, y: cy }, c1, c2, p);
+        cx = p.x;
+        cy = p.y;
+        prevCubic = c2;
+        prevQuad = null;
         break;
       }
-      case 'S': case 's': {
+      case 'S':
+      case 's': {
         const rel = cmd === 's';
         const x2 = num(), y2 = num(), x = num(), y = num();
         const c1 = prevCubic
@@ -153,53 +189,92 @@ function normalize(d: string): Seg[] {
           : { x: cx, y: cy };
         const c2 = { x: rel ? cx + x2 : x2, y: rel ? cy + y2 : y2 };
         const p = { x: rel ? cx + x : x, y: rel ? cy + y : y };
-        out.push({ c: 'C', c1, c2, p });
-        cx = p.x; cy = p.y;
-        prevCubic = c2; prevQuad = null;
+        visitor.cubicTo({ x: cx, y: cy }, c1, c2, p);
+        cx = p.x;
+        cy = p.y;
+        prevCubic = c2;
+        prevQuad = null;
         break;
       }
-      case 'Q': case 'q': {
+      case 'Q':
+      case 'q': {
         const rel = cmd === 'q';
         const x1 = num(), y1 = num(), x = num(), y = num();
         const q = { x: rel ? cx + x1 : x1, y: rel ? cy + y1 : y1 };
         const p = { x: rel ? cx + x : x, y: rel ? cy + y : y };
-        const { c1, c2 } = quadToCubic({ x: cx, y: cy }, q, p);
-        out.push({ c: 'C', c1, c2, p });
-        cx = p.x; cy = p.y;
-        prevQuad = q; prevCubic = null;
+        visitor.quadTo({ x: cx, y: cy }, q, p);
+        cx = p.x;
+        cy = p.y;
+        prevQuad = q;
+        prevCubic = null;
         break;
       }
-      case 'T': case 't': {
+      case 'T':
+      case 't': {
         const rel = cmd === 't';
         const x = num(), y = num();
         const q: Pt = prevQuad
           ? { x: 2 * cx - prevQuad.x, y: 2 * cy - prevQuad.y }
           : { x: cx, y: cy };
         const p = { x: rel ? cx + x : x, y: rel ? cy + y : y };
-        const { c1, c2 } = quadToCubic({ x: cx, y: cy }, q, p);
-        out.push({ c: 'C', c1, c2, p });
-        cx = p.x; cy = p.y;
-        prevQuad = q; prevCubic = null;
+        visitor.quadTo({ x: cx, y: cy }, q, p);
+        cx = p.x;
+        cy = p.y;
+        prevQuad = q;
+        prevCubic = null;
         break;
       }
-      case 'A': case 'a': {
+      case 'A':
+      case 'a': {
         const rel = cmd === 'a';
         const rx = num(), ry = num(), rot = num();
         const largeArc = flag(), sweep = flag();
         const x = num(), y = num();
         const p = { x: rel ? cx + x : x, y: rel ? cy + y : y };
-        for (const seg of arcToCubics({ x: cx, y: cy }, rx, ry, rot, largeArc !== 0, sweep !== 0, p)) {
-          out.push(seg);
-        }
-        cx = p.x; cy = p.y;
+        visitor.arcTo({ x: cx, y: cy }, rx, ry, rot, largeArc !== 0, sweep !== 0, p);
+        cx = p.x;
+        cy = p.y;
         prevCubic = prevQuad = null;
         break;
       }
       default:
+        // Unrecognised command: drop one token so the loop always advances.
         i++;
         break;
     }
   }
+}
+
+function normalize(d: string): Seg[] {
+  const out: Seg[] = [];
+  const quadToCubic = (p0: Pt, q: Pt, p1: Pt): { c1: Pt; c2: Pt } => ({
+    c1: { x: p0.x + (2 / 3) * (q.x - p0.x), y: p0.y + (2 / 3) * (q.y - p0.y) },
+    c2: { x: p1.x + (2 / 3) * (q.x - p1.x), y: p1.y + (2 / 3) * (q.y - p1.y) },
+  });
+
+  parseSvgPath(d, {
+    moveTo(x, y) {
+      out.push({ c: 'M', p: { x, y } });
+    },
+    lineTo(x, y) {
+      out.push({ c: 'L', p: { x, y } });
+    },
+    cubicTo(_from, c1, c2, p) {
+      out.push({ c: 'C', c1, c2, p });
+    },
+    quadTo(from, q, p) {
+      const { c1, c2 } = quadToCubic(from, q, p);
+      out.push({ c: 'C', c1, c2, p });
+    },
+    arcTo(from, rx, ry, rot, largeArc, sweep, p) {
+      for (const seg of arcToCubics(from, rx, ry, rot, largeArc, sweep, p)) {
+        out.push(seg);
+      }
+    },
+    closePath() {
+      out.push({ c: 'Z' });
+    },
+  });
 
   return out;
 }

@@ -20,11 +20,9 @@
 import ClipperLib from 'clipper-lib';
 import type { EtchElement } from '../types/etch';
 import { resolveElementOf, type BooleanFailure } from './booleanOps';
-import { CLIPPER_SCALE, fromClipperPaths } from './contourOffset';
+import { fromClipperPaths, offsetPaths as clipperOffsetPaths } from './clipperHelpers';
 import { growLace, LACE_CELL_MM, type LacePt } from './laceFill';
 import { MIN_STRAND_MM, paperOf, papercut, type PapercutOutcome } from './papercut';
-
-const S = CLIPPER_SCALE;
 
 /**
  * The look of the lace, mm: strand width, the opening between strands, the
@@ -147,11 +145,7 @@ function densify(c: Array<{ x: number; y: number }>, step: number): LacePt[] {
 }
 
 function offsetPaths(paths: ClipperLib.Paths, mm: number): ClipperLib.Paths {
-  const co = new ClipperLib.ClipperOffset(2, 0.02 * S);
-  co.AddPaths(paths, ClipperLib.JoinType.jtRound, ClipperLib.EndType.etClosedPolygon);
-  const out: ClipperLib.Paths = [];
-  co.Execute(out, mm * S);
-  return out;
+  return clipperOffsetPaths(paths, mm, { arcToleranceMm: 0.02 });
 }
 
 /** Closed rings as open lines, with whatever lies in `away` taken out of them. */

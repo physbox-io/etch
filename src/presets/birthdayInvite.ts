@@ -1,5 +1,6 @@
 import ClipperLib from 'clipper-lib';
 import type { EtchDocument, EtchElement, EtchLayer } from '../types/etch';
+import { clipPaths, fromClipperPath, offsetPaths, toClipperPath } from '../utils/clipperHelpers';
 import { growLace } from '../utils/laceFill';
 import { papercut, MIN_STRAND_MM } from '../utils/papercut';
 import { INVITE_LACE_D } from './birthdayInviteLace';
@@ -64,36 +65,22 @@ const SCALE = 100;
 type Poly = ClipperLib.Path;
 type Polys = ClipperLib.Paths;
 
-const toPoly = (pts: Pt[]): Poly => pts.map(([x, y]) => ({ X: Math.round(x * SCALE), Y: Math.round(y * SCALE) }));
-const fromPoly = (p: Poly): Pt[] => p.map((q) => [q.X / SCALE, q.Y / SCALE]);
+const toPoly = (pts: Pt[]): Poly => toClipperPath(pts.map(([x, y]) => ({ x, y })), SCALE);
+const fromPoly = (p: Poly): Pt[] => fromClipperPath(p, SCALE).map(({ x, y }) => [x, y]);
 
-function boolOp(type: number, a: Polys, b: Polys): Polys {
-  const c = new ClipperLib.Clipper();
-  c.AddPaths(a, ClipperLib.PolyType.ptSubject, true);
-  c.AddPaths(b, ClipperLib.PolyType.ptClip, true);
-  const out: Polys = [];
-  c.Execute(type, out, ClipperLib.PolyFillType.pftNonZero, ClipperLib.PolyFillType.pftNonZero);
-  return out;
-}
-const union = (a: Polys, b: Polys = []) => boolOp(ClipperLib.ClipType.ctUnion, a, b);
-const minus = (a: Polys, b: Polys) => boolOp(ClipperLib.ClipType.ctDifference, a, b);
+const union = (a: Polys, b: Polys = []) => clipPaths(a, b, ClipperLib.ClipType.ctUnion);
+const minus = (a: Polys, b: Polys) => clipPaths(a, b, ClipperLib.ClipType.ctDifference);
 
-function offset(paths: Polys, mm: number): Polys {
-  const co = new ClipperLib.ClipperOffset(2, 0.02 * SCALE);
-  co.AddPaths(paths, ClipperLib.JoinType.jtRound, ClipperLib.EndType.etClosedPolygon);
-  const out: Polys = [];
-  co.Execute(out, mm * SCALE);
-  return out;
-}
+const offset = (paths: Polys, mm: number): Polys =>
+  offsetPaths(paths, mm, { arcToleranceMm: 0.02, scale: SCALE });
 
 /** An open centreline thickened into a strand with round ends. */
-function strand(pts: Pt[], width: number): Polys {
-  const co = new ClipperLib.ClipperOffset(2, 0.02 * SCALE);
-  co.AddPaths([toPoly(pts)], ClipperLib.JoinType.jtRound, ClipperLib.EndType.etOpenRound);
-  const out: Polys = [];
-  co.Execute(out, (width / 2) * SCALE);
-  return out;
-}
+const strand = (pts: Pt[], width: number): Polys =>
+  offsetPaths([toPoly(pts)], width / 2, {
+    endType: ClipperLib.EndType.etOpenRound,
+    arcToleranceMm: 0.02,
+    scale: SCALE,
+  });
 
 // --- Shapes, in document millimetres ---------------------------------------
 

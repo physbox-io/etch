@@ -35,7 +35,15 @@
 import ClipperLib from 'clipper-lib';
 import type { EtchElement } from '../types/etch';
 import { contoursToPathD, resolveElementOf, type BooleanFailure } from './booleanOps';
-import { CLIPPER_SCALE, fromClipperPaths, toClipperPaths } from './contourOffset';
+import {
+  CLIPPER_SCALE,
+  clipPaths,
+  clipperAreaMm2,
+  fromClipperPaths,
+  isClosedContour,
+  offsetPaths,
+  toClipperPaths,
+} from './clipperHelpers';
 import { extractElementContours } from './elementContours';
 import { piecesOf } from './joinPieces';
 import { hasFreshOutline } from './textVectorizer';
@@ -91,51 +99,28 @@ const S = CLIPPER_SCALE;
  * show — and it is still inside the 0.05 mm budget, since these outlines are
  * not flattened again.
  */
-const ARC_TOLERANCE = 0.02 * S;
-
-function clip(a: ClipperLib.Paths, b: ClipperLib.Paths, type: ClipperLib.ClipType): ClipperLib.Paths {
-  const c = new ClipperLib.Clipper();
-  c.AddPaths(a, ClipperLib.PolyType.ptSubject, true);
-  if (b.length) c.AddPaths(b, ClipperLib.PolyType.ptClip, true);
-  const out: ClipperLib.Paths = [];
-  c.Execute(type, out, ClipperLib.PolyFillType.pftNonZero, ClipperLib.PolyFillType.pftNonZero);
-  return out;
-}
+const PAPERCUT_ARC_TOLERANCE_MM = 0.02;
 
 function offset(paths: ClipperLib.Paths, mm: number, join = ClipperLib.JoinType.jtRound): ClipperLib.Paths {
-  const co = new ClipperLib.ClipperOffset(2, ARC_TOLERANCE);
-  co.AddPaths(paths, join, ClipperLib.EndType.etClosedPolygon);
-  const out: ClipperLib.Paths = [];
-  co.Execute(out, mm * S);
-  return out;
+  return offsetPaths(paths, mm, { joinType: join, arcToleranceMm: PAPERCUT_ARC_TOLERANCE_MM });
 }
 
 function strands(lines: Pt[][], width: number): ClipperLib.Paths {
-  const co = new ClipperLib.ClipperOffset(2, ARC_TOLERANCE);
-  co.AddPaths(toClipperPaths(lines), ClipperLib.JoinType.jtRound, ClipperLib.EndType.etOpenRound);
-  const out: ClipperLib.Paths = [];
-  co.Execute(out, (width / 2) * S);
-  return out;
-}
-
-const areaMm2 = (p: ClipperLib.Path) => Math.abs(ClipperLib.Clipper.Area(p)) / (S * S);
-
-function isClosed(c: Pt[]): boolean {
-  if (c.length < 4) return false;
-  const a = c[0];
-  const b = c[c.length - 1];
-  return Math.hypot(a.x - b.x, a.y - b.y) < 1e-6;
+  return offsetPaths(toClipperPaths(lines), width / 2, {
+    endType: ClipperLib.EndType.etOpenRound,
+    arcToleranceMm: PAPERCUT_ARC_TOLERANCE_MM,
+  });
 }
 
 /** One paper element as a region: solid if closed, a strand if open. */
 export function paperOf(el: EtchElement, minStrand: number): ClipperLib.Paths {
   if (el.type === 'text') return hasFreshOutline(el) ? resolveElementOf(el) : [];
   const contours = extractElementContours(el);
-  const open = contours.filter((c) => !isClosed(c) && c.length >= 2);
-  const solid = contours.some(isClosed) ? resolveElementOf(el) : [];
+  const open = contours.filter((c) => !isClosedContour(c) && c.length >= 2);
+  const solid = contours.some((c) => isClosedContour(c)) ? resolveElementOf(el) : [];
   if (open.length === 0) return solid;
   const strand = strands(open, Math.max(minStrand, el.strokeWidth || 0));
-  return solid.length ? clip(solid, strand, ClipperLib.ClipType.ctUnion) : strand;
+  return solid.length ? clipPaths(solid, strand, ClipperLib.ClipType.ctUnion) : strand;
 }
 
 interface Near {
@@ -287,7 +272,7 @@ function holdOn(region: ClipperLib.Paths, width: number): { region: ClipperLib.P
         { X: (box.minX - pad) * S, Y: (box.minY - pad) * S }, { X: (box.maxX + pad) * S, Y: (box.minY - pad) * S },
         { X: (box.maxX + pad) * S, Y: (box.maxY + pad) * S }, { X: (box.minX - pad) * S, Y: (box.maxY + pad) * S },
       ]];
-      const near = clip(card, window, ClipperLib.ClipType.ctIntersection);
+      const near = clipPaths(card, window, ClipperLib.ClipType.ctIntersection);
       if (near.length) {
         const n = nearest(mine, fromClipperPaths(near));
         // A crop edge is not the card's edge; only trust a hit nearer than the crop.
@@ -324,7 +309,7 @@ function holdOn(region: ClipperLib.Paths, width: number): { region: ClipperLib.P
       if (n.d < best[i].d) best[i] = n;
     }
   }
-  return { region: clip(region, added, ClipperLib.ClipType.ctUnion), bridges: loose.length, longest };
+  return { region: clipPaths(region, added, ClipperLib.ClipType.ctUnion), bridges: loose.length, longest };
 }
 
 /**
@@ -349,7 +334,7 @@ export function papercut(
   for (const el of paper) {
     const region = paperOf(el, minStrand);
     if (region.length === 0) skipped.push({ id: el.id, name: el.name || el.type });
-    else drawn = clip(drawn, region, ClipperLib.ClipType.ctUnion);
+    else drawn = clipPaths(drawn, region, ClipperLib.ClipType.ctUnion);
   }
   if (drawn.length === 0) {
     return { error: 'None of the other selected shapes has any geometry to keep as paper.' };
@@ -362,15 +347,15 @@ export function papercut(
    * that does not is a separate piece and gets bridged to whatever is nearest
    * — the border, or a vine that is itself held on.
    */
-  const border = clip(offset(frame, minStrand * 2), frame, ClipperLib.ClipType.ctDifference);
-  const inside = clip(drawn, frame, ClipperLib.ClipType.ctIntersection);
-  let held = clip(inside, border, ClipperLib.ClipType.ctUnion);
+  const border = clipPaths(offset(frame, minStrand * 2), frame, ClipperLib.ClipType.ctDifference);
+  const inside = clipPaths(drawn, frame, ClipperLib.ClipType.ctIntersection);
+  let held = clipPaths(inside, border, ClipperLib.ClipType.ctUnion);
   const tied = holdOn(held, minStrand);
   held = tied.region;
   const bridges = tied.bridges;
   const longest = tied.longest;
 
-  let holes = clip(frame, held, ClipperLib.ClipType.ctDifference);
+  let holes = clipPaths(frame, held, ClipperLib.ClipType.ctDifference);
   const before = piecesOf(holes).length;
   // An opening — shrink, grow back — closes every gap narrower than a hole the
   // beam can open. It only ever adds paper, so it cannot cut a strand.
@@ -379,7 +364,7 @@ export function papercut(
   // vertex count for nothing.
   holes = ClipperLib.Clipper.CleanPolygons(holes, 0.005 * S);
   holes = offset(offset(holes, -minHole / 2, ClipperLib.JoinType.jtMiter), minHole / 2);
-  holes = holes.filter((p) => areaMm2(p) >= CRUMB_MM2 || ClipperLib.Clipper.Area(p) < 0);
+  holes = holes.filter((p) => clipperAreaMm2(p) >= CRUMB_MM2 || ClipperLib.Clipper.Area(p) < 0);
   const pieces = piecesOf(holes);
   const closedSlits = Math.max(0, before - pieces.length);
 

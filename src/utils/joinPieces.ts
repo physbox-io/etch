@@ -40,7 +40,14 @@ import {
   resolveElementOf,
   type BooleanFailure,
 } from './booleanOps';
-import { ARC_TOLERANCE, CLIPPER_SCALE, fromClipperPaths, toClipperPaths } from './contourOffset';
+import {
+  CLIPPER_SCALE,
+  clipPaths,
+  clipperAreaMm2,
+  fromClipperPaths,
+  offsetPaths,
+  toClipperPaths,
+} from './clipperHelpers';
 import { assembleRegion } from './offsetShape';
 import { hasFreshOutline } from './textVectorizer';
 import type { Pt } from './pathFlatten';
@@ -128,9 +135,7 @@ export function piecesOf(region: ClipperLib.Paths): ClipperLib.Paths[] {
 }
 
 /** Unsigned area, in mm². */
-function areaOf(p: ClipperLib.Path): number {
-  return Math.abs(ClipperLib.Clipper.Area(p)) / (CLIPPER_SCALE * CLIPPER_SCALE);
-}
+const areaOf = clipperAreaMm2;
 
 function perimeter(c: Pt[]): number {
   let len = 0;
@@ -314,29 +319,10 @@ function spanningBridges(pieces: Piece[], minBridge: number): Bridge[] {
 
 /** A round-ended bar along a segment, `radius` either side of it. */
 function capsule(a: Pt, b: Pt, radius: number): ClipperLib.Paths {
-  const co = new ClipperLib.ClipperOffset(2, ARC_TOLERANCE);
   const ends = Math.hypot(b.x - a.x, b.y - a.y) < 1e-6 ? [a, { x: a.x + 1e-3, y: a.y }] : [a, b];
-  co.AddPaths(toClipperPaths([ends]), ClipperLib.JoinType.jtRound, ClipperLib.EndType.etOpenRound);
-  const out: ClipperLib.Paths = [];
-  co.Execute(out, radius * CLIPPER_SCALE);
-  return out;
-}
-
-function offset(paths: ClipperLib.Paths, deltaMm: number): ClipperLib.Paths {
-  const co = new ClipperLib.ClipperOffset(2, ARC_TOLERANCE);
-  co.AddPaths(paths, ClipperLib.JoinType.jtRound, ClipperLib.EndType.etClosedPolygon);
-  const out: ClipperLib.Paths = [];
-  co.Execute(out, deltaMm * CLIPPER_SCALE);
-  return out;
-}
-
-function clip(a: ClipperLib.Paths, b: ClipperLib.Paths, type: ClipperLib.ClipType): ClipperLib.Paths {
-  const clipper = new ClipperLib.Clipper();
-  clipper.AddPaths(a, ClipperLib.PolyType.ptSubject, true);
-  if (b.length) clipper.AddPaths(b, ClipperLib.PolyType.ptClip, true);
-  const out: ClipperLib.Paths = [];
-  clipper.Execute(type, out, ClipperLib.PolyFillType.pftNonZero, ClipperLib.PolyFillType.pftNonZero);
-  return out;
+  return offsetPaths(toClipperPaths([ends]), radius, {
+    endType: ClipperLib.EndType.etOpenRound,
+  });
 }
 
 /**
@@ -367,13 +353,13 @@ function filletAt(
   // of it, so the piece is cropped to that before any offsetting — a closing of
   // a whole word per junction would be most of the time spent.
   const reach = capsule(at, at, width / 2 + 8.5 * r);
-  const local = clip(piece.paths, reach, ClipperLib.ClipType.ctIntersection);
-  const close = (paths: ClipperLib.Paths) => offset(offset(paths, r), -r);
+  const local = clipPaths(piece.paths, reach, ClipperLib.ClipType.ctIntersection);
+  const close = (paths: ClipperLib.Paths) => offsetPaths(offsetPaths(paths, r), -r);
 
   const before = close(local);
-  const after = close(clip(local, bar, ClipperLib.ClipType.ctUnion));
-  const gained = clip(after, [...before, ...bar], ClipperLib.ClipType.ctDifference);
-  const kept = clip(gained, zone, ClipperLib.ClipType.ctIntersection);
+  const after = close(clipPaths(local, bar, ClipperLib.ClipType.ctUnion));
+  const gained = clipPaths(after, [...before, ...bar], ClipperLib.ClipType.ctDifference);
+  const kept = clipPaths(gained, zone, ClipperLib.ClipType.ctIntersection);
 
   /*
    * Only what touches the bar. The two closings round slightly differently at
@@ -381,9 +367,9 @@ function filletAt(
    * their own: unioned in, one of them turned "Mom & Dad" into a pendant plus a
    * 5 µm speck, which this counts as two pieces and refuses.
    */
-  const touching = offset(bar, 0.01);
+  const touching = offsetPaths(bar, 0.01);
   return piecesOf(kept)
-    .filter((p) => clip(p, touching, ClipperLib.ClipType.ctIntersection).length > 0)
+    .filter((p) => clipPaths(p, touching, ClipperLib.ClipType.ctIntersection).length > 0)
     .flat();
 }
 
@@ -431,7 +417,7 @@ export function joinRegion(region: ClipperLib.Paths, minBridge: number): JoinedR
   }
 
   const joined = ClipperLib.Clipper.CleanPolygons(
-    clip(region, [...bars, ...fillets], ClipperLib.ClipType.ctUnion),
+    clipPaths(region, [...bars, ...fillets], ClipperLib.ClipType.ctUnion),
     1.415
   ).filter((p) => p.length >= 3);
 
@@ -464,7 +450,7 @@ export function joinRegion(region: ClipperLib.Paths, minBridge: number): JoinedR
    * already had are kept whatever their size, which is what keeps an e's eye
    * open however small the text.
    */
-  const originalHoles = clip(
+  const originalHoles = clipPaths(
     piecesOf(region).map((p) => p[0]),
     region,
     ClipperLib.ClipType.ctDifference
@@ -474,7 +460,7 @@ export function joinRegion(region: ClipperLib.Paths, minBridge: number): JoinedR
     outline,
     ...holes.filter((h) => {
       const solid = h.slice().reverse();
-      const shared = clip([solid], originalHoles, ClipperLib.ClipType.ctIntersection);
+      const shared = clipPaths([solid], originalHoles, ClipperLib.ClipType.ctIntersection);
       const isNew = shared.reduce((a, p) => a + areaOf(p), 0) < areaOf(h) / 2;
       return !(isNew && areaOf(h) < 4 * widest * widest);
     }),

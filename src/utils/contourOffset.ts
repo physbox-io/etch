@@ -1,5 +1,18 @@
 import ClipperLib from 'clipper-lib';
 import type { Pt } from './pathFlatten';
+import {
+  ARC_TOLERANCE,
+  CLIPPER_SCALE,
+  clipPaths,
+  closeContour,
+  fromClipperPaths,
+  isClosedContour,
+  offsetPaths,
+  stripClosingPoint,
+  toClipperPaths,
+} from './clipperHelpers';
+
+export { ARC_TOLERANCE, CLIPPER_SCALE, fromClipperPaths, toClipperPaths };
 
 /**
  * Cutter radius compensation: moving the toolpath off the drawn line by half
@@ -19,64 +32,7 @@ import type { Pt } from './pathFlatten';
  * with a lot of degenerate cases, and clipper-lib is the library that solves it.
  */
 
-/**
- * Fixed-point scale for clipper, which works in integers.
- *
- * 1000 puts the quantum at one micron — three orders of magnitude finer than
- * any machine this app drives can position, and small enough that the rounding
- * never shows up in the G-code, which is emitted to three decimals anyway.
- */
-const SCALE = 1000;
-
-/**
- * The same quantum, exported so boolean clipping rounds identically.
- *
- * Two modules that both feed clipper but scale differently produce geometry
- * that disagrees in the last micron, and the disagreement surfaces as a hairline
- * sliver where a unioned edge meets an offset one.
- */
-export const CLIPPER_SCALE = SCALE;
-
-/**
- * Arc tolerance for rounded offset corners, in scaled units (0.01 mm).
- * Exported so the boolean sliver test offsets to the same fineness — a coarser
- * one there would round a thin shape away and call a real feature noise.
- */
-export const ARC_TOLERANCE = 0.01 * SCALE;
-
 export type OffsetSide = 'outside' | 'inside' | 'on';
-
-export function toClipperPaths(contours: Pt[][]): ClipperLib.Paths {
-  return contours.map((c) =>
-    c.map((p) => ({ X: Math.round(p.x * SCALE), Y: Math.round(p.y * SCALE) }))
-  );
-}
-
-export function fromClipperPaths(paths: ClipperLib.Paths): Pt[][] {
-  return paths.map((p) => p.map((pt) => ({ x: pt.X / SCALE, y: pt.Y / SCALE })));
-}
-
-/**
- * Drops the duplicated last point that a closed contour from the flattener
- * carries.
- *
- * Clipper's polygons are implicitly closed — the last point joins the first —
- * so a repeated vertex is a zero-length edge, and zero-length edges are exactly
- * what the offsetting arithmetic divides by.
- */
-function stripClosingPoint(c: Pt[]): Pt[] {
-  if (c.length > 2) {
-    const first = c[0];
-    const last = c[c.length - 1];
-    if (Math.hypot(first.x - last.x, first.y - last.y) < 1e-6) return c.slice(0, -1);
-  }
-  return c;
-}
-
-/** Re-closes a contour, matching what the rest of the exporter expects. */
-function close(c: Pt[]): Pt[] {
-  return c.length > 2 ? [...c, { ...c[0] }] : c;
-}
 
 export interface OffsetResult {
   contours: Pt[][];
@@ -119,29 +75,22 @@ export function offsetContours(contours: Pt[][], radius: number, side: OffsetSid
   // Union first, so nesting and orientation are resolved before offsetting.
   // Even-odd matches how the canvas and the hatch filler decide what is inside,
   // so a glyph counter is a hole here exactly as it is there.
-  const clipper = new ClipperLib.Clipper();
-  clipper.AddPaths(subject, ClipperLib.PolyType.ptSubject, true);
-  const unioned: ClipperLib.Paths = [];
-  clipper.Execute(
+  const unioned = clipPaths(
+    subject,
+    [],
     ClipperLib.ClipType.ctUnion,
-    unioned,
-    ClipperLib.PolyFillType.pftEvenOdd,
     ClipperLib.PolyFillType.pftEvenOdd
   );
 
   if (unioned.length === 0) return { contours, dropped: 0 };
 
-  const co = new ClipperLib.ClipperOffset(2, ARC_TOLERANCE);
   // Round joins: a square or mitred outside corner would ask the cutter to cut
   // air out to a point, and a round one is the shape the cutter leaves anyway.
-  co.AddPaths(unioned, ClipperLib.JoinType.jtRound, ClipperLib.EndType.etClosedPolygon);
-
-  const solution: ClipperLib.Paths = [];
-  co.Execute(solution, (side === 'outside' ? radius : -radius) * SCALE);
+  const solution = offsetPaths(unioned, side === 'outside' ? radius : -radius);
 
   const result = fromClipperPaths(solution)
     .filter((c) => c.length >= 3)
-    .map(close);
+    .map(closeContour);
 
   // A feature that vanished took its contour with it. Comparing counts is a
   // deliberate simplification: it catches the case that matters (geometry the
@@ -242,7 +191,7 @@ export function orientForClimb(
   // seam lands in the middle of the path.
   const ring = stripClosingPoint(contour);
   const flipped = [ring[0], ...ring.slice(1).reverse()];
-  return ring.length === contour.length ? flipped : close(flipped);
+  return ring.length === contour.length ? flipped : closeContour(flipped);
 }
 
 /** Signed area of a closed contour, in mm². Positive for clockwise. */
@@ -288,9 +237,7 @@ export function strokeBandPasses(
     return [contour];
   }
 
-  const isClosed =
-    contour.length > 2 &&
-    Math.hypot(contour[0].x - contour[contour.length - 1].x, contour[0].y - contour[contour.length - 1].y) < 1e-6;
+  const isClosed = isClosedContour(contour, 3);
   const usable = stripClosingPoint(contour);
   if (usable.length < 2) return [contour];
 
@@ -303,14 +250,9 @@ export function strokeBandPasses(
    * other way from the glyph — get that backwards and the stroke lands inside
    * out.
    */
-  const band: ClipperLib.Paths = [];
-  const bandOffset = new ClipperLib.ClipperOffset(2, ARC_TOLERANCE);
-  bandOffset.AddPaths(
-    toClipperPaths([usable]),
-    ClipperLib.JoinType.jtRound,
-    isClosed ? ClipperLib.EndType.etClosedLine : ClipperLib.EndType.etOpenRound
-  );
-  bandOffset.Execute(band, half * SCALE);
+  const band = offsetPaths(toClipperPaths([usable]), half, {
+    endType: isClosed ? ClipperLib.EndType.etClosedLine : ClipperLib.EndType.etOpenRound,
+  });
   if (band.length === 0) return [contour];
 
   // Concentric passes inward from the band's edge. The first sits half a cut
@@ -318,13 +260,10 @@ export function strokeBandPasses(
   // rather than half a groove outside it.
   const passes: Pt[][] = [];
   for (let inset = cutWidthMm / 2; inset < half; inset += cutWidthMm) {
-    const ring: ClipperLib.Paths = [];
-    const co = new ClipperLib.ClipperOffset(2, ARC_TOLERANCE);
-    co.AddPaths(band, ClipperLib.JoinType.jtRound, ClipperLib.EndType.etClosedPolygon);
-    co.Execute(ring, -inset * SCALE);
+    const ring = offsetPaths(band, -inset);
     if (ring.length === 0) break;
     for (const p of fromClipperPaths(ring)) {
-      if (p.length >= 3) passes.push(close(p));
+      if (p.length >= 3) passes.push(closeContour(p));
     }
   }
 

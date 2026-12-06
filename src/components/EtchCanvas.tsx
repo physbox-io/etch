@@ -466,8 +466,15 @@ export const EtchCanvas: React.FC = () => {
     };
   }, []);
 
+  const layerById = useMemo(
+    () => new Map(document.layers.map((l) => [l.id, l])),
+    [document.layers]
+  );
+
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+
   const activeLayer =
-    document.layers.find((l) => l.id === activeLayerId) || document.layers[0];
+    layerById.get(activeLayerId) || document.layers[0];
 
   /**
    * The paint bucket. One click, one filled element.
@@ -691,23 +698,26 @@ export const EtchCanvas: React.FC = () => {
   const isPickable = useCallback(
     (el: EtchElement) =>
       el.visible !== false &&
-      document.layers.find((l) => l.id === el.layerId)?.visible !== false,
-    [document.layers]
+      layerById.get(el.layerId)?.visible !== false,
+    [layerById]
   );
 
   /** Locked either on the element itself or via its owning layer. */
   const isElementLocked = useCallback(
     (el: EtchElement) =>
-      Boolean(el.locked || document.layers.find((l) => l.id === el.layerId)?.locked),
-    [document.layers]
+      Boolean(el.locked || layerById.get(el.layerId)?.locked),
+    [layerById]
   );
 
   // ----------------------------------------------------------- Node editing
 
-  const selectedElement =
-    selectedIds.length === 1
-      ? document.elements.find((el) => el.id === selectedIds[0] && isPickable(el)) ?? null
-      : null;
+  const selectedElement = useMemo(
+    () =>
+      selectedIds.length === 1
+        ? document.elements.find((el) => el.id === selectedIds[0] && isPickable(el)) ?? null
+        : null,
+    [selectedIds, document.elements, isPickable]
+  );
 
   /**
    * The selected element's geometry as draggable nodes, when the node tool is
@@ -925,7 +935,7 @@ export const EtchCanvas: React.FC = () => {
         // shape, only clicking near its outline grabs it so the empty interior space
         // remains clickable to deselect or start a marquee selection.
         const selected = document.elements.filter(
-          (el) => selectedIds.includes(el.id) && isPickable(el) && !isElementLocked(el)
+          (el) => selectedIdSet.has(el.id) && isPickable(el) && !isElementLocked(el)
         );
         const inside = selected.some((el) => {
           if (el.machining === 'filled') {
@@ -957,7 +967,7 @@ export const EtchCanvas: React.FC = () => {
       let next: string[];
       if (e.shiftKey) {
         next = toggleSelection(selectedIds, hit);
-      } else if (selectedIds.includes(hit) && !e.altKey) {
+      } else if (selectedIdSet.has(hit) && !e.altKey) {
         next = selectedIds;
       } else {
         next = [hit];
@@ -1437,7 +1447,7 @@ export const EtchCanvas: React.FC = () => {
         );
         setSelectedIds(
           marqueeAdditive
-            ? [...selectedIds, ...hits.filter((id) => !selectedIds.includes(id))]
+            ? [...selectedIds, ...hits.filter((id) => !selectedIdSet.has(id))]
             : hits
         );
       }
@@ -1616,9 +1626,13 @@ export const EtchCanvas: React.FC = () => {
   // 5x-fat dotted box with 5x-long dashes. Undoing the scale inside the group
   // (and pre-multiplying the box into scaled space, see scaleBox) keeps the
   // outline and handles a constant on-screen size while still hugging the shape.
-  const selectedLocal = selectedElement
-    ? scaleBox(getLocalBBox(selectedElement), selectedElement.scaleX, selectedElement.scaleY)
-    : null;
+  const selectedLocal = useMemo(
+    () =>
+      selectedElement
+        ? scaleBox(getLocalBBox(selectedElement), selectedElement.scaleX, selectedElement.scaleY)
+        : null,
+    [selectedElement]
+  );
   const selUnscale = selectedElement
     ? `scale(${1 / safeScale(selectedElement.scaleX)}, ${1 / safeScale(selectedElement.scaleY)})`
     : undefined;
@@ -1626,10 +1640,13 @@ export const EtchCanvas: React.FC = () => {
   // Multi-selection: one axis-aligned box around everything, plus a thin
   // outline per member so you can see exactly what is in the set, and rotate
   // and resize handles that rewrite every member's geometry about the box.
-  const selectedElements =
-    selectedIds.length > 1
-      ? document.elements.filter((el) => selectedIds.includes(el.id) && isPickable(el))
-      : [];
+  const selectedElements = useMemo(
+    () =>
+      selectedIdSet.size > 1
+        ? document.elements.filter((el) => selectedIdSet.has(el.id) && isPickable(el))
+        : [],
+    [selectedIdSet, document.elements, isPickable]
+  );
   /**
    * What a group transform is allowed to touch.
    *
@@ -1637,10 +1654,15 @@ export const EtchCanvas: React.FC = () => {
    * but rotating or scaling the group leaves it exactly where it is, which is
    * the rule a group drag already follows (see `movable` above).
    */
-  const movableSelected = selectedElements.filter((el) => !isElementLocked(el));
-  const bedBoxOf = bedBoxOfAll;
+  const movableSelected = useMemo(
+    () => selectedElements.filter((el) => !isElementLocked(el)),
+    [selectedElements, isElementLocked]
+  );
 
-  const multiBox = selectedElements.length > 1 ? bedBoxOf(selectedElements) : null;
+  const multiBox = useMemo(
+    () => (selectedElements.length > 1 ? bedBoxOfAll(selectedElements) : null),
+    [selectedElements]
+  );
   /**
    * Where the handles sit.
    *
@@ -1649,7 +1671,10 @@ export const EtchCanvas: React.FC = () => {
    * transform to the movable box, so a handle drawn on the full box would not
    * track the cursor once a locked element widened it.
    */
-  const handleBox = (multiBox && bedBoxOf(movableSelected)) || multiBox;
+  const handleBox = useMemo(
+    () => (multiBox && bedBoxOfAll(movableSelected)) || multiBox,
+    [multiBox, movableSelected]
+  );
 
   // Handle geometry is in bed mm; dividing by zoom keeps it a constant
   // on-screen size instead of ballooning as you zoom in. On a touch screen the
@@ -1945,7 +1970,7 @@ export const EtchCanvas: React.FC = () => {
 
         {/* Document Vector Elements */}
         {document.elements.map((el) => {
-          const layer = document.layers.find((l) => l.id === el.layerId);
+          const layer = layerById.get(el.layerId);
           if (!el.visible || layer?.visible === false) return null;
           // Erasers are drawn in their own pass below, on top of everything.
           // Drawn in document order they would mask only what happened to be
@@ -1953,7 +1978,7 @@ export const EtchCanvas: React.FC = () => {
           // to it would un-rub it.
           if (el.type === 'erase') return null;
 
-          const isSelected = selectedIds.includes(el.id);
+          const isSelected = selectedIdSet.has(el.id);
           // One transform for the element, shared verbatim with the selection
           // overlay below, so the two can never drift apart.
           const transform = getElementTransform(el);
@@ -2182,9 +2207,9 @@ export const EtchCanvas: React.FC = () => {
         */}
         {document.elements.map((el) => {
           if (el.type !== 'erase') return null;
-          const layer = document.layers.find((l) => l.id === el.layerId);
+          const layer = layerById.get(el.layerId);
           if (!el.visible || layer?.visible === false) return null;
-          const isSelected = selectedIds.includes(el.id);
+          const isSelected = selectedIdSet.has(el.id);
           const reveal = isSelected || activeTool === 'erase';
           // The band in bed millimetres, drawn without the element transform:
           // an SVG transform scales the stroke too, so a stretched stroke came

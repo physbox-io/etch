@@ -1,3 +1,5 @@
+import { parseSvgPath } from './pathTransform';
+
 export interface Pt {
   x: number;
   y: number;
@@ -70,192 +72,56 @@ export function flattenPath(d: string): SubPath[] {
   if (hit) return hit;
 
   const subPaths: SubPath[] = [];
-  const tokens = d.match(/[a-zA-Z]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?/g);
-  if (!tokens) return subPaths;
-
-  let i = 0;
-  let cmd = '';
-  let cx = 0;
-  let cy = 0;
-  // Subpath start, restored by Z so the next segment continues from there.
-  let sx = 0;
-  let sy = 0;
-  // Previous control point, for the smooth (S/T) shorthands.
-  let prevCubicCtrl: Pt | null = null;
-  let prevQuadCtrl: Pt | null = null;
-
   let current: SubPath | null = null;
+  let curX = 0;
+  let curY = 0;
 
   const startSubPath = (x: number, y: number) => {
     current = { points: [{ x, y }], closed: false };
     subPaths.push(current);
   };
-  const lineTo = (x: number, y: number) => {
-    if (!current) startSubPath(cx, cy);
+  const pushPoint = (x: number, y: number) => {
+    if (!current) startSubPath(curX, curY);
     current!.points.push({ x, y });
   };
 
-  const num = (): number => {
-    const v = parseFloat(tokens[i++]);
-    return Number.isFinite(v) ? v : 0;
-  };
-  /**
-   * Reads an arc flag. Flags are single digits that SVGO and friends emit run
-   * together with what follows ("a5 5 0 0110 0"), which a number tokenizer
-   * reads as one 0110 — taking the flags, the endpoint and every command after
-   * it in that path with it. Splitting the digit off the front of the token
-   * puts the rest back for the next read.
-   */
-  const flag = (): number => {
-    let t = tokens[i];
-    while (t === '') t = tokens[++i];
-    if (t === undefined) return 0;
-    if (t === '0' || t === '1') {
-      i++;
-      return Number(t);
-    }
-    if (t[0] === '0' || t[0] === '1') {
-      tokens[i] = t.slice(1);
-      return Number(t[0]);
-    }
-    return num() !== 0 ? 1 : 0;
-  };
-
-  const isCommand = (t: string) => /^[a-zA-Z]$/.test(t);
-
-  while (i < tokens.length) {
-    if (isCommand(tokens[i])) {
-      cmd = tokens[i++];
-      // A bare M/m implies L/l for its trailing coordinate pairs.
-      if (cmd === 'M' || cmd === 'm') {
-        const rel = cmd === 'm';
-        const x = num();
-        const y = num();
-        cx = rel ? cx + x : x;
-        cy = rel ? cy + y : y;
-        sx = cx;
-        sy = cy;
-        startSubPath(cx, cy);
-        cmd = rel ? 'l' : 'L';
-        prevCubicCtrl = prevQuadCtrl = null;
-        continue;
+  parseSvgPath(d, {
+    moveTo(x, y) {
+      curX = x;
+      curY = y;
+      startSubPath(x, y);
+    },
+    lineTo(x, y) {
+      pushPoint(x, y);
+      curX = x;
+      curY = y;
+    },
+    cubicTo(from, c1, c2, to) {
+      emitCubic(from, c1, c2, to, pushPoint);
+      curX = to.x;
+      curY = to.y;
+    },
+    quadTo(from, c, to) {
+      emitQuad(from, c, to, pushPoint);
+      curX = to.x;
+      curY = to.y;
+    },
+    arcTo(from, rx, ry, rot, largeArc, sweep, to) {
+      emitArc(from, rx, ry, rot, largeArc, sweep, to, pushPoint);
+      curX = to.x;
+      curY = to.y;
+    },
+    closePath(sx, sy) {
+      const lastSp = subPaths[subPaths.length - 1];
+      if (lastSp) {
+        lastSp.points.push({ x: sx, y: sy });
+        lastSp.closed = true;
+        current = null;
       }
-      if (cmd === 'Z' || cmd === 'z') {
-        const lastSp = subPaths[subPaths.length - 1];
-        if (lastSp) {
-          lastSp.points.push({ x: sx, y: sy });
-          lastSp.closed = true;
-          current = null;
-        }
-        cx = sx;
-        cy = sy;
-        prevCubicCtrl = prevQuadCtrl = null;
-        continue;
-      }
-      if (i >= tokens.length) break;
-    }
-
-    // A command letter is not repeated for each of its coordinate groups, so
-    // fall through here with `cmd` unchanged to consume the next group.
-    switch (cmd) {
-      case 'L':
-      case 'l': {
-        const x = num();
-        const y = num();
-        cx = cmd === 'l' ? cx + x : x;
-        cy = cmd === 'l' ? cy + y : y;
-        lineTo(cx, cy);
-        prevCubicCtrl = prevQuadCtrl = null;
-        break;
-      }
-      case 'H':
-      case 'h': {
-        const x = num();
-        cx = cmd === 'h' ? cx + x : x;
-        lineTo(cx, cy);
-        prevCubicCtrl = prevQuadCtrl = null;
-        break;
-      }
-      case 'V':
-      case 'v': {
-        const y = num();
-        cy = cmd === 'v' ? cy + y : y;
-        lineTo(cx, cy);
-        prevCubicCtrl = prevQuadCtrl = null;
-        break;
-      }
-      case 'C':
-      case 'c': {
-        const rel = cmd === 'c';
-        const x1 = num(), y1 = num(), x2 = num(), y2 = num(), x = num(), y = num();
-        const c1 = { x: rel ? cx + x1 : x1, y: rel ? cy + y1 : y1 };
-        const c2 = { x: rel ? cx + x2 : x2, y: rel ? cy + y2 : y2 };
-        const end = { x: rel ? cx + x : x, y: rel ? cy + y : y };
-        emitCubic({ x: cx, y: cy }, c1, c2, end, lineTo);
-        cx = end.x; cy = end.y;
-        prevCubicCtrl = c2;
-        prevQuadCtrl = null;
-        break;
-      }
-      case 'S':
-      case 's': {
-        const rel = cmd === 's';
-        const x2 = num(), y2 = num(), x = num(), y = num();
-        const c1 = prevCubicCtrl
-          ? { x: 2 * cx - prevCubicCtrl.x, y: 2 * cy - prevCubicCtrl.y }
-          : { x: cx, y: cy };
-        const c2 = { x: rel ? cx + x2 : x2, y: rel ? cy + y2 : y2 };
-        const end = { x: rel ? cx + x : x, y: rel ? cy + y : y };
-        emitCubic({ x: cx, y: cy }, c1, c2, end, lineTo);
-        cx = end.x; cy = end.y;
-        prevCubicCtrl = c2;
-        prevQuadCtrl = null;
-        break;
-      }
-      case 'Q':
-      case 'q': {
-        const rel = cmd === 'q';
-        const x1 = num(), y1 = num(), x = num(), y = num();
-        const c = { x: rel ? cx + x1 : x1, y: rel ? cy + y1 : y1 };
-        const end = { x: rel ? cx + x : x, y: rel ? cy + y : y };
-        emitQuad({ x: cx, y: cy }, c, end, lineTo);
-        cx = end.x; cy = end.y;
-        prevQuadCtrl = c;
-        prevCubicCtrl = null;
-        break;
-      }
-      case 'T':
-      case 't': {
-        const rel = cmd === 't';
-        const x = num(), y = num();
-        const c: Pt = prevQuadCtrl
-          ? { x: 2 * cx - prevQuadCtrl.x, y: 2 * cy - prevQuadCtrl.y }
-          : { x: cx, y: cy };
-        const end = { x: rel ? cx + x : x, y: rel ? cy + y : y };
-        emitQuad({ x: cx, y: cy }, c, end, lineTo);
-        cx = end.x; cy = end.y;
-        prevQuadCtrl = c;
-        prevCubicCtrl = null;
-        break;
-      }
-      case 'A':
-      case 'a': {
-        const rel = cmd === 'a';
-        const rx = num(), ry = num(), rot = num();
-        const largeArc = flag(), sweep = flag();
-        const x = num(), y = num();
-        const end = { x: rel ? cx + x : x, y: rel ? cy + y : y };
-        emitArc({ x: cx, y: cy }, rx, ry, rot, largeArc !== 0, sweep !== 0, end, lineTo);
-        cx = end.x; cy = end.y;
-        prevCubicCtrl = prevQuadCtrl = null;
-        break;
-      }
-      default:
-        // Unrecognised command: drop one token so the loop always advances.
-        i++;
-        break;
-    }
-  }
+      curX = sx;
+      curY = sy;
+    },
+  });
 
   const res = subPaths.filter((sp) => sp.points.length > 0);
   if (flattenCache.size >= MAX_FLATTEN_CACHE_SIZE) {

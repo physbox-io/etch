@@ -1,7 +1,15 @@
 import ClipperLib from 'clipper-lib';
 import type { EtchElement } from '../types/etch';
 import { extractElementContours } from './elementContours';
-import { ARC_TOLERANCE, CLIPPER_SCALE, fromClipperPaths, toClipperPaths } from './contourOffset';
+import {
+  CLIPPER_SCALE,
+  clipPaths,
+  fromClipperPaths,
+  isClosedContour,
+  offsetPaths,
+  stripClosingPoint,
+  toClipperPaths,
+} from './clipperHelpers';
 import type { Pt } from './pathFlatten';
 
 /**
@@ -77,45 +85,12 @@ export interface BooleanFailure {
   error: string;
 }
 
-/**
- * True when a contour encloses something.
- *
- * An open path — a line, a freehand squiggle, an unclosed pen path — has no
- * inside, and clipper would happily treat it as one by joining its ends, which
- * invents a region the operator never drew. Better to leave those elements
- * alone and say so.
- */
-function isClosedRegion(c: Pt[]): boolean {
-  if (c.length < 4) return false;
-  const first = c[0];
-  const last = c[c.length - 1];
-  return Math.hypot(first.x - last.x, first.y - last.y) < 1e-6;
-}
-
-function stripClosingPoint(c: Pt[]): Pt[] {
-  return isClosedRegion(c) ? c.slice(0, -1) : c;
-}
-
 /** The closed contours an element contributes, or none. */
 export function regionsOf(el: EtchElement): Pt[][] {
   return extractElementContours(el)
-    .filter((c) => isClosedRegion(c) && c.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)))
-    .map(stripClosingPoint)
+    .filter((c) => isClosedContour(c) && c.every((p) => Number.isFinite(p.x) && Number.isFinite(p.y)))
+    .map((c) => stripClosingPoint(c))
     .filter((c) => c.length >= 3);
-}
-
-function clip(
-  subject: ClipperLib.Paths,
-  clipPaths: ClipperLib.Paths,
-  type: ClipperLib.ClipType,
-  rule: ClipperLib.PolyFillType
-): ClipperLib.Paths {
-  const clipper = new ClipperLib.Clipper();
-  clipper.AddPaths(subject, ClipperLib.PolyType.ptSubject, true);
-  if (clipPaths.length > 0) clipper.AddPaths(clipPaths, ClipperLib.PolyType.ptClip, true);
-  const solution: ClipperLib.Paths = [];
-  clipper.Execute(type, solution, rule, rule);
-  return solution;
 }
 
 /**
@@ -137,7 +112,7 @@ export function resolveElement(
   regions: Pt[][],
   rule: ClipperLib.PolyFillType = ClipperLib.PolyFillType.pftEvenOdd
 ): ClipperLib.Paths {
-  return clip(toClipperPaths(regions), [], ClipperLib.ClipType.ctUnion, rule);
+  return clipPaths(toClipperPaths(regions), [], ClipperLib.ClipType.ctUnion, rule);
 }
 
 /**
@@ -170,10 +145,9 @@ export function resolveElementOf(el: EtchElement): ClipperLib.Paths {
  */
 function isSliver(path: ClipperLib.Path): boolean {
   const oriented = ClipperLib.Clipper.Area(path) < 0 ? path.slice().reverse() : path;
-  const co = new ClipperLib.ClipperOffset(2, ARC_TOLERANCE);
-  co.AddPaths([oriented], ClipperLib.JoinType.jtMiter, ClipperLib.EndType.etClosedPolygon);
-  const shrunk: ClipperLib.Paths = [];
-  co.Execute(shrunk, (-MIN_FEATURE_MM / 2) * CLIPPER_SCALE);
+  const shrunk = offsetPaths([oriented], -MIN_FEATURE_MM / 2, {
+    joinType: ClipperLib.JoinType.jtMiter,
+  });
   return shrunk.length === 0;
 }
 
@@ -236,8 +210,8 @@ export function booleanElements(
   const nonZero = ClipperLib.PolyFillType.pftNonZero;
   const solution =
     op === 'union'
-      ? clip([...baseRegions, ...clipRegions], [], CLIP_TYPE.union, nonZero)
-      : clip(baseRegions, clipRegions, CLIP_TYPE[op], nonZero);
+      ? clipPaths([...baseRegions, ...clipRegions], [], CLIP_TYPE.union, nonZero)
+      : clipPaths(baseRegions, clipRegions, CLIP_TYPE[op], nonZero);
 
   /*
    * Clean before measuring: clipper leaves duplicate and near-collinear
