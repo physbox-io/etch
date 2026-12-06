@@ -1,6 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { readFileSync } from 'fs';
-import { handleMCPCommand, SWITCH_COMMANDS, tabIdentity, type MCPResult } from '../src/hooks/useMCPBridge';
+import { COMMAND_HANDLERS, handleMCPCommand, SWITCH_COMMANDS, tabIdentity, type MCPResult } from '../src/hooks/useMCPBridge';
 import { useStore } from '../src/store/useStore';
 import { clearGeomBBoxCache } from '../src/utils/geom';
 import type { EtchDocument, EtchElement } from '../src/types/etch';
@@ -462,12 +461,13 @@ describe('etch_set_svg from a sibling app', () => {
 });
 
 describe('MCP: LIST_COMMANDS', () => {
-  it('lists exactly the cases the switch answers, read from the source', () => {
-    const src = readFileSync('src/hooks/useMCPBridge.ts', 'utf8');
-    const body = src.slice(src.indexOf('export async function handleMCPCommand('), src.indexOf('export function useMCPBridge('));
-    const cases = [...body.matchAll(/^\s*case '([^']+)':/gm)].map(m => m[1]);
-    expect(cases.length).toBeGreaterThan(50);
-    expect([...SWITCH_COMMANDS].sort()).toEqual([...new Set(cases)].sort());
+  it('lists exactly the commands registered in COMMAND_HANDLERS', () => {
+    const registered = Object.keys(COMMAND_HANDLERS);
+    expect(registered.length).toBeGreaterThan(50);
+    expect([...SWITCH_COMMANDS].sort()).toEqual([...new Set(registered)].sort());
+    for (const cmd of registered) {
+      expect(typeof COMMAND_HANDLERS[cmd]).toBe('function');
+    }
   });
 
   it('answers with the switch, the machine commands and itself, every one of which is taken', async () => {

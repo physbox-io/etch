@@ -1,11 +1,15 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 import { useStore } from '../src/store/useStore';
 import { planToolpath, generateGCode } from '../src/utils/gcodeExporter';
 import { textToOutlineD, outlineSignature } from '../src/utils/textVectorizer';
 import { buildSymbolElement, loadClipArt } from '../src/utils/clipArtLibrary';
 import type { EtchDocument, EtchElement, EtchLayer } from '../src/types/etch';
+import { registerTestFont } from './fixtures/testFont';
 
 describe('Ghost layer functionality', () => {
+  beforeAll(async () => {
+    await registerTestFont('Lobster');
+  });
   const baseDoc: EtchDocument = {
     id: 'doc-ghost-test',
     name: 'Ghost Layer Test',
@@ -98,9 +102,7 @@ describe('Ghost layer functionality', () => {
     expect(gcode).not.toContain('Guide Path');
   });
 
-  // Vectorises a script font along a path: about two seconds alone, and past
-  // the default five under a full parallel run.
-  it('safely generates G-code for Lobster text-on-path anchored by a ghost path', { timeout: 20000 }, async () => {
+  it('safely generates G-code for Lobster text-on-path anchored by a ghost path', async () => {
     const anchorPath: EtchElement = {
       id: 'anchor-path',
       name: 'Text Anchor Path',

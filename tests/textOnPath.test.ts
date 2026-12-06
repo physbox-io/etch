@@ -1,7 +1,8 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeAll } from 'vitest';
 import { PathArcLookup } from '../src/utils/pathArcLookup';
 import { outlineSignature, textToOutlineD } from '../src/utils/textVectorizer';
 import type { EtchElement } from '../src/types/etch';
+import { registerTestFont } from './fixtures/testFont';
 
 describe('PathArcLookup', () => {
   it('correctly calculates total arc length for a straight line', () => {
@@ -45,6 +46,10 @@ describe('PathArcLookup', () => {
 });
 
 describe('Text on Path Vectorizer', () => {
+  beforeAll(async () => {
+    await registerTestFont('Outfit');
+  });
+
   const targetPath: EtchElement = {
     id: 'path-1',
     name: 'Curve Path',
