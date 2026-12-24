@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { DOCS_TABS, type DocsTabId } from '../docs/docsContent';
 import { START_TOUR_EVENT } from '../utils/deepLink';
 import { useDialogA11y } from '../hooks/useDialogA11y';
+import { AgentSetupPrompt } from './AgentSetupPrompt';
 
 /**
  * Small (i) affordance that deep-links a panel to its explainer. Anywhere a
@@ -998,21 +999,25 @@ const DOCS_BODIES: Record<DocsTabId, React.ReactNode> = {
 
   mcp: (
     <div className="flex flex-col gap-4">
-      <H>🤖 AI &amp; MCP Bridge</H>
+      <H>🤖 AI &amp; Agents (MCP)</H>
       <P>
         The Sparkles panel drives the same generators the toolbar does — radial symmetry, mandala
         rings, borders — from a written instruction, and works entirely in the browser.
       </P>
+      <P>
+        Your own coding agent can drive Etch too: read the design, import artwork, add elements and
+        generate G-code. Paste this to Claude Code, Codex, Cursor, Antigravity or any other agent
+        that can run commands on this computer:
+      </P>
+      <AgentSetupPrompt />
       <Card>
-        <Step title="MCP bridge (development only)">
-          Running the app from the dev server exposes a WebSocket bridge at <code>/mcp</code> that an
-          external agent can drive: read the design, import an SVG, add elements, load an example, or
-          generate G-code. The hosted build has no bridge — there is no server behind it to run one.
+        <Step title="Then">
+          Start a new agent session with Etch open in this browser, and ask &ldquo;Which PhysBox apps
+          are connected?&rdquo; This page connects by itself.
         </Step>
-        <Step title="Commands">
-          <code>etch_get_state</code>, <code>etch_set_svg</code>, <code>etch_export_svg</code>,{' '}
-          <code>etch_list_presets</code>, <code>etch_load_preset</code>, <code>etch_add_element</code>
-          , <code>etch_generate_gcode</code>.
+        <Step title="How it connects">
+          The agent runs a small server on this computer, and this page talks to it on{' '}
+          <code>localhost:3142</code>. It needs no account.
         </Step>
       </Card>
     </div>

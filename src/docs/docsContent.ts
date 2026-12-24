@@ -37,7 +37,7 @@ export const DOCS_TABS = [
   },
   {
     group: 'Automation',
-    items: [{ id: 'mcp', label: '🤖 AI & MCP Bridge' }],
+    items: [{ id: 'mcp', label: '🤖 AI & Agents (MCP)' }],
   },
   {
     group: 'Legal & Terms',

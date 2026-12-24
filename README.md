@@ -92,7 +92,15 @@ The full walkthrough lives in the app under **Reference Guide â†’ Fabrication â†
 
 The Sparkles panel drives the app's generators from a written instruction, entirely client-side.
 
-In development the Vite server also exposes a WebSocket MCP bridge at `/mcp`, letting an external agent read the design, import SVG, add elements, load presets and generate G-code (`etch_get_state`, `etch_set_svg`, `etch_export_svg`, `etch_list_presets`, `etch_load_preset`, `etch_add_element`, `etch_generate_gcode`). The hosted build is static and has no bridge.
+An external agent can drive Etch, hosted or local, through the [PhysBox MCP server](https://pypi.org/project/physbox-mcp/): the open tab connects to it on `ws://localhost:3142`. To set it up, paste this to your coding agent:
+
+> Read https://physbox.io/install-mcp.md and follow it to set up the PhysBox MCP server for me.
+
+Or, with [uv](https://docs.astral.sh/uv/) installed (`winget install --id=astral-sh.uv -e` on Windows):
+
+```bash
+claude mcp add --scope user physbox-mcp -- uvx physbox-mcp@latest --stdio
+```
 
 ---
 
